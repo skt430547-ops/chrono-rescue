@@ -1,0 +1,6 @@
+{
+  "name": "CHRONO RESCUE",
+  "description": "Emergency operations command center for citizen SOS reporting, live disaster mapping, resource coordination, and incident triage.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
