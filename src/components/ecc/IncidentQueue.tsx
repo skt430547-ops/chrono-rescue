@@ -1,5 +1,6 @@
 import React from 'react';
 import { Search } from 'lucide-react';
+import { DEFAULT_DATE_DISPLAY, DateDisplayConfig } from '../../ecc/dateDisplay';
 import { EccIncident, EccOperator } from '../../ecc/types';
 import { runDemoAiTriage } from '../../ecc/triageEngine';
 import { ModeFilterTab } from './Header';
@@ -10,6 +11,7 @@ interface IncidentQueueProps {
   incidents: EccIncident[];
   operators: EccOperator[];
   selectedId: string | null;
+  dateDisplay?: DateDisplayConfig;
   onSelect: (id: string) => void;
   searchQuery: string;
   onSearchChange: (q: string) => void;
@@ -27,6 +29,7 @@ export const IncidentQueue: React.FC<IncidentQueueProps> = ({
   incidents,
   operators,
   selectedId,
+  dateDisplay = DEFAULT_DATE_DISPLAY,
   onSelect,
   searchQuery,
   onSearchChange,
@@ -40,8 +43,8 @@ export const IncidentQueue: React.FC<IncidentQueueProps> = ({
   onOperatorFilterChange,
 }) => {
   return (
-    <aside className="flex h-full min-h-0 flex-col border-r border-[#1D2B40] bg-[#050B16]">
-      <div className="shrink-0 border-b border-[#1D2B40] p-3">
+    <aside className="flex h-full min-h-0 flex-col border-r border-[#1e293b] bg-[#080c12]">
+      <div className="shrink-0 border-b border-[#1e293b] p-3">
         <div className="flex items-baseline justify-between">
           <h2 className="font-mono text-[10px] font-semibold tracking-wider text-[#8292A8]">
             INCIDENT QUEUE
@@ -63,7 +66,7 @@ export const IncidentQueue: React.FC<IncidentQueueProps> = ({
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder="Search ID, title, area..."
             aria-label="Search incidents"
-            className="h-[30px] w-full rounded border border-[#1D2B40] bg-[#0B1423] pr-2 pl-8 text-[11px] text-[#E8EEF7] placeholder:text-[#5C6E87] focus:border-[#16C7F4] focus:outline-none"
+            className="h-[30px] w-full rounded border border-[#1e293b] bg-[#0f1722] pr-2 pl-8 text-[11px] text-[#E8EEF7] placeholder:text-[#5C6E87] focus:border-[#16C7F4] focus:outline-none"
           />
         </div>
 
@@ -74,7 +77,7 @@ export const IncidentQueue: React.FC<IncidentQueueProps> = ({
               aria-label="Filter by mode"
               value={modeFilter}
               onChange={(e) => onModeFilterChange(e.target.value as ModeFilterTab)}
-              className="h-[28px] w-full rounded border border-[#1D2B40] bg-[#0B1423] px-1.5 text-[11px] text-[#E8EEF7] focus:border-[#16C7F4] focus:outline-none"
+              className="h-[28px] w-full rounded border border-[#1e293b] bg-[#0f1722] px-1.5 text-[11px] text-[#E8EEF7] focus:border-[#16C7F4] focus:outline-none"
             >
               <option value="all">All modes</option>
               <option value="normal">Normal</option>
@@ -89,7 +92,7 @@ export const IncidentQueue: React.FC<IncidentQueueProps> = ({
               aria-label="Filter by urgency"
               value={urgencyFilter}
               onChange={(e) => onUrgencyFilterChange(e.target.value)}
-              className="h-[28px] w-full rounded border border-[#1D2B40] bg-[#0B1423] px-1.5 text-[11px] text-[#E8EEF7] focus:border-[#16C7F4] focus:outline-none"
+              className="h-[28px] w-full rounded border border-[#1e293b] bg-[#0f1722] px-1.5 text-[11px] text-[#E8EEF7] focus:border-[#16C7F4] focus:outline-none"
             >
               <option value="all">All urgency</option>
               <option value="critical">Critical</option>
@@ -105,7 +108,7 @@ export const IncidentQueue: React.FC<IncidentQueueProps> = ({
               aria-label="Filter by status"
               value={statusFilter}
               onChange={(e) => onStatusFilterChange(e.target.value)}
-              className="h-[28px] w-full rounded border border-[#1D2B40] bg-[#0B1423] px-1.5 text-[11px] text-[#E8EEF7] focus:border-[#16C7F4] focus:outline-none"
+              className="h-[28px] w-full rounded border border-[#1e293b] bg-[#0f1722] px-1.5 text-[11px] text-[#E8EEF7] focus:border-[#16C7F4] focus:outline-none"
             >
               <option value="all">All status</option>
               {(Object.keys(STATUS_LABELS) as Array<keyof typeof STATUS_LABELS>).map((key) => (
@@ -122,7 +125,7 @@ export const IncidentQueue: React.FC<IncidentQueueProps> = ({
               aria-label="Filter by operator"
               value={operatorFilter}
               onChange={(e) => onOperatorFilterChange(e.target.value)}
-              className="h-[28px] w-full rounded border border-[#1D2B40] bg-[#0B1423] px-1.5 text-[11px] text-[#E8EEF7] focus:border-[#16C7F4] focus:outline-none"
+              className="h-[28px] w-full rounded border border-[#1e293b] bg-[#0f1722] px-1.5 text-[11px] text-[#E8EEF7] focus:border-[#16C7F4] focus:outline-none"
             >
               <option value="all">All operators</option>
               <option value="unassigned">Unassigned</option>
@@ -138,7 +141,7 @@ export const IncidentQueue: React.FC<IncidentQueueProps> = ({
 
       <div className="flex-1 space-y-2 overflow-y-auto p-2.5">
         {incidents.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-[#1D2B40] p-6 text-center text-xs text-[#8292A8]">
+          <div className="rounded-lg border border-dashed border-[#1e293b] p-6 text-center text-xs text-[#8292A8]">
             No incidents match the current filters. Run a simulation or reset filters above.
           </div>
         ) : (
@@ -152,6 +155,7 @@ export const IncidentQueue: React.FC<IncidentQueueProps> = ({
                 operator={operator}
                 isSelected={inc.id === selectedId}
                 riskScore={risk}
+                dateDisplay={dateDisplay}
                 onSelect={() => onSelect(inc.id)}
               />
             );

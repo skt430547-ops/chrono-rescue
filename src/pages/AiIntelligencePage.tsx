@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, Brain, CheckCircle2, MapPin, RotateCcw } from 'lucide-react';
+import { AlertTriangle, Brain, CheckCircle2, Loader2, MapPin, RotateCcw, Sparkles } from 'lucide-react';
 import { useRescueStore } from '../hooks/useRescueStore';
 import { analyzeEmergencyReport } from '../services/aiAnalyzer';
+import { requestSmartTriage } from '../services/aiTriageClient';
 import { AiAnalysisResult } from '../types/rescue';
+import { EccTriageResult } from '../ecc/types';
 import { SeverityLabel } from '../components/SeverityLabel';
 
 export const AiIntelligencePage: React.FC = () => {
@@ -12,21 +14,24 @@ export const AiIntelligencePage: React.FC = () => {
   const presetId = searchParams.get('incident');
 
   const [selectedIncidentId, setSelectedIncidentId] = useState<string>('');
-  const [title, setTitle] = useState('Seawall breach flooding near Pier 14 promenade');
+  const [title, setTitle] = useState('Rising monsoon waterlogging trapping residents near Park Street');
   const [description, setDescription] = useState(
-    'Rising saltwater surge trapping elderly residents along the Pier 14 walkway. Several people stranded on raised stoops awaiting rescue boat evacuation.'
+    'Rising runoff blocking ground-floor entryways along Park Street commercial block. Several elderly residents stranded awaiting flood rescue boat evacuation.'
   );
-  const [latitude, setLatitude] = useState('37.7929');
-  const [longitude, setLongitude] = useState('-122.3920');
+  const [latitude, setLatitude] = useState('22.5521');
+  const [longitude, setLongitude] = useState('88.3529');
   const [result, setResult] = useState<AiAnalysisResult | null>(() =>
     analyzeEmergencyReport(
-      'Seawall breach flooding near Pier 14 promenade',
-      'Rising saltwater surge trapping elderly residents along the Pier 14 walkway. Several people stranded on raised stoops awaiting rescue boat evacuation.',
-      37.7929,
-      -122.392,
+      'Rising monsoon waterlogging trapping residents near Park Street',
+      'Rising runoff blocking ground-floor entryways along Park Street commercial block. Several elderly residents stranded awaiting flood rescue boat evacuation.',
+      22.5521,
+      88.3529,
       incidents
     )
   );
+  const [geminiResult, setGeminiResult] = useState<EccTriageResult | null>(null);
+  const [geminiLoading, setGeminiLoading] = useState(false);
+  const [geminiNote, setGeminiNote] = useState<string | null>(null);
 
   useEffect(() => {
     if (!presetId) return;
@@ -40,10 +45,14 @@ export const AiIntelligencePage: React.FC = () => {
     setResult(
       analyzeEmergencyReport(found.title, found.description, found.latitude, found.longitude, incidents, found.id)
     );
+    setGeminiResult(null);
+    setGeminiNote(null);
   }, [presetId, incidents]);
 
   const loadIncident = (id: string) => {
     setSelectedIncidentId(id);
+    setGeminiResult(null);
+    setGeminiNote(null);
     if (!id) return;
     const found = incidents.find((i) => i.id === id);
     if (!found) return;
@@ -71,6 +80,39 @@ export const AiIntelligencePage: React.FC = () => {
     setResult(analysis);
   };
 
+  const handleRunGemini = async () => {
+    if (!title.trim() || !description.trim()) return;
+    setGeminiLoading(true);
+    setGeminiNote(null);
+    const latNum = Number(latitude);
+    const lngNum = Number(longitude);
+    const res = await requestSmartTriage({
+      id: selectedIncidentId || 'ANALYZE-PREVIEW',
+      title: title.trim(),
+      description: description.trim(),
+      category: 'Urban Flood',
+      mode: 'disaster',
+      severity: 'high',
+      isEmergency: true,
+      status: 'queued',
+      callStatus: 'AI Leading',
+      aiActive: true,
+      locationName: 'Kolkata Metropolitan Sector',
+      latitude: Number.isFinite(latNum) ? latNum : 22.5726,
+      longitude: Number.isFinite(lngNum) ? lngNum : 88.3639,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      callerName: 'Analyzer Preview',
+      history: [],
+      isSimulated: true,
+    });
+    setGeminiResult(res.result);
+    if (res.fallbackReason) {
+      setGeminiNote(res.fallbackReason);
+    }
+    setGeminiLoading(false);
+  };
+
   const clearSample = () => {
     setSelectedIncidentId('');
     setTitle('');
@@ -78,6 +120,8 @@ export const AiIntelligencePage: React.FC = () => {
     setLatitude('');
     setLongitude('');
     setResult(null);
+    setGeminiResult(null);
+    setGeminiNote(null);
   };
 
   return (
@@ -87,11 +131,54 @@ export const AiIntelligencePage: React.FC = () => {
           <div>
             <h2 className="font-display text-lg font-semibold text-white">Emergency Report Analyzer</h2>
             <p className="mt-1 text-sm text-slate-400">
-              Runs deterministic client-side triage heuristics for severity classification, response priority, and duplicate detection. No paid API keys are required.
+              Combines instant duplicate detection & local rule heuristics with optional server-side Gemini triage on the unified Kolkata incident queue.
             </p>
           </div>
-          <span className="text-xs font-medium text-blue-300">Local Heuristic Engine · Demo</span>
+          <button
+            type="button"
+            onClick={handleRunGemini}
+            disabled={geminiLoading || !title.trim() || !description.trim()}
+            className="inline-flex min-h-[38px] items-center gap-2 rounded-lg border border-[#16C7F4]/50 bg-[#16C7F4]/15 px-3.5 text-xs font-semibold text-[#58DAF9] hover:bg-[#16C7F4]/25 disabled:opacity-50"
+          >
+            {geminiLoading ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>Run Gemini Triage</span>
+          </button>
         </div>
+
+        {(geminiResult || geminiNote) && (
+          <div
+            className={`mt-4 rounded-lg border p-3.5 text-xs ${
+              geminiResult?.source === 'gemini'
+                ? 'border-[#20D6A0]/40 bg-[#20D6A0]/10 text-[#E8EEF7]'
+                : 'border-[#F5CE55]/40 bg-[#2B2412]/70 text-[#F7DA78]'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] font-semibold">
+              <span>
+                {geminiResult?.source === 'gemini'
+                  ? `GEMINI LIVE TRIAGE (${geminiResult.model ?? 'gemini-helium'})`
+                  : 'LOCAL RULE FALLBACK'}
+              </span>
+              {geminiResult && (
+                <span>
+                  {geminiResult.severity.toUpperCase()} · {geminiResult.riskScore}/100 ·{' '}
+                  {geminiResult.priorityLevel}
+                </span>
+              )}
+            </div>
+            {geminiNote && <p className="mt-1.5 text-[11px]">{geminiNote}</p>}
+            {geminiResult && (
+              <>
+                <p className="mt-1.5 text-[#E8EEF7]">{geminiResult.recommendedAction}</p>
+                <p className="mt-1 text-[11px] text-[#CBD5E1]">{geminiResult.explanation}</p>
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="grid gap-6 lg:grid-cols-5">
@@ -158,7 +245,7 @@ export const AiIntelligencePage: React.FC = () => {
                 step="any"
                 value={latitude}
                 onChange={(e) => setLatitude(e.target.value)}
-                placeholder="37.7929"
+                placeholder="22.5521"
                 className="mt-1.5 min-h-[40px] w-full rounded-lg border border-[#1F304A] bg-[#080F1C] px-3 font-mono text-xs tabular-nums text-white focus:border-blue-500 focus:outline-none"
               />
             </div>
@@ -172,7 +259,7 @@ export const AiIntelligencePage: React.FC = () => {
                 step="any"
                 value={longitude}
                 onChange={(e) => setLongitude(e.target.value)}
-                placeholder="-122.3920"
+                placeholder="88.3529"
                 className="mt-1.5 min-h-[40px] w-full rounded-lg border border-[#1F304A] bg-[#080F1C] px-3 font-mono text-xs tabular-nums text-white focus:border-blue-500 focus:outline-none"
               />
             </div>

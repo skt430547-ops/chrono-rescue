@@ -1,12 +1,33 @@
 import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, CheckCircle2, Crosshair, Loader2, MapPin, Send } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Copy,
+  Crosshair,
+  Loader2,
+  MapPin,
+  Phone,
+  Send,
+} from 'lucide-react';
+import { PRIMARY_RESCUE_CONTACT } from '../config/env';
 import { CATEGORIES, ZONES } from '../data/demoData';
+import { DEMO_RESPONDERS } from '../ecc/demoData';
+import {
+  findNearestRescueUnit,
+  formatDisplayPhoneNumber,
+  isValidLatLng,
+  reverseGeocodeNominatim,
+  sanitizePhoneHref,
+} from '../ecc/geoUtils';
 import { useRescueStore } from '../hooks/useRescueStore';
 import { findPotentialDuplicates } from '../services/aiAnalyzer';
 import { Incident, IncidentCategory, Severity } from '../types/rescue';
+import { copyToClipboard } from '../utils/clipboard';
 import { SeverityLabel } from '../components/SeverityLabel';
 import { LocationPickerMap } from '../components/LocationPickerMap';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 import { useToast } from '../components/ToastProvider';
 
 interface FormErrors {
@@ -31,7 +52,7 @@ export const ReportSosPage: React.FC = () => {
   const [reporterName, setReporterName] = useState('');
   const [reporterContact, setReporterContact] = useState('');
   const [locationName, setLocationName] = useState('');
-  const [zone, setZone] = useState('North Harbor');
+  const [zone, setZone] = useState('Central Kolkata');
   const [latitude, setLatitude] = useState('');
   const [longitude, setLongitude] = useState('');
   const [affectedPeople, setAffectedPeople] = useState('1');
@@ -39,7 +60,19 @@ export const ReportSosPage: React.FC = () => {
   const [gpsStatus, setGpsStatus] = useState<'idle' | 'locating' | 'granted' | 'error'>('idle');
   const [gpsMessage, setGpsMessage] = useState('');
   const [errors, setErrors] = useState<FormErrors>({});
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [submittedIncident, setSubmittedIncident] = useState<Incident | null>(null);
+  const [copiedContact, setCopiedContact] = useState(false);
+
+  const handleCopyRescuePhone = async () => {
+    const ok = await copyToClipboard(PRIMARY_RESCUE_CONTACT.phone);
+    if (ok) {
+      setCopiedContact(true);
+      showToast(`Copied ${PRIMARY_RESCUE_CONTACT.name}'s phone number.`, 'success');
+      window.setTimeout(() => setCopiedContact(false), 1800);
+    }
+  };
 
   const duplicateHints = useMemo(() => {
     const lat = latitude.trim() ? Number(latitude) : null;
@@ -55,10 +88,27 @@ export const ReportSosPage: React.FC = () => {
     ).slice(0, 2);
   }, [title, description, locationName, latitude, longitude, incidents]);
 
+  const nearestUnitMatch = useMemo(() => {
+    const latNum = Number(latitude);
+    const lngNum = Number(longitude);
+    if (!latitude.trim() || !longitude.trim() || !isValidLatLng(latNum, lngNum)) {
+      return null;
+    }
+    return findNearestRescueUnit(latNum, lngNum, DEMO_RESPONDERS);
+  }, [latitude, longitude]);
+
+  const applyReverseGeocode = async (latNum: number, lngNum: number) => {
+    const geo = await reverseGeocodeNominatim(latNum, lngNum);
+    if (geo.ok) {
+      setLocationName((prev) => (prev.trim() === '' || prev.includes(',') ? geo.shortName : prev));
+      setErrors((prev) => ({ ...prev, locationName: undefined }));
+    }
+  };
+
   const handleUseGps = () => {
     if (!navigator.geolocation) {
       setGpsStatus('error');
-      setGpsMessage('Geolocation is not supported by this browser. Enter coordinates manually.');
+      setGpsMessage('Geolocation is not supported by this browser. Click anywhere on the map or enter coordinates manually.');
       return;
     }
 
@@ -67,27 +117,28 @@ export const ReportSosPage: React.FC = () => {
 
     navigator.geolocation.getCurrentPosition(
       (position) => {
-        const lat = position.coords.latitude.toFixed(5);
-        const lng = position.coords.longitude.toFixed(5);
-        setLatitude(lat);
-        setLongitude(lng);
+        const latNum = Number(position.coords.latitude.toFixed(5));
+        const lngNum = Number(position.coords.longitude.toFixed(5));
+        setLatitude(String(latNum));
+        setLongitude(String(lngNum));
         setGpsStatus('granted');
         setGpsMessage(
-          `Captured device coordinates (±${Math.round(position.coords.accuracy)} m accuracy).`
+          `Captured live GPS coordinates (±${Math.round(position.coords.accuracy)} m accuracy).`
         );
         setErrors((prev) => ({ ...prev, latitude: undefined, longitude: undefined }));
         showToast('Device GPS coordinates populated.', 'success');
+        void applyReverseGeocode(latNum, lngNum);
       },
       (err) => {
         setGpsStatus('error');
         if (err.code === err.PERMISSION_DENIED) {
-          setGpsMessage('Location permission was denied. Please enable it in browser settings or enter coordinates manually.');
+          setGpsMessage('Location permission was denied. Enable it in browser settings or click anywhere on the map below.');
         } else if (err.code === err.POSITION_UNAVAILABLE) {
-          setGpsMessage('Device position is currently unavailable. Please enter latitude and longitude manually.');
+          setGpsMessage('Device position is currently unavailable. Click anywhere on the map or enter coordinates manually.');
         } else if (err.code === err.TIMEOUT) {
-          setGpsMessage('Location request timed out. Try again or enter coordinates manually.');
+          setGpsMessage('Location request timed out. Try again or click anywhere on the map below.');
         } else {
-          setGpsMessage('Could not determine location. Enter coordinates manually.');
+          setGpsMessage('Could not determine location. Click anywhere on the map or enter coordinates manually.');
         }
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
@@ -120,6 +171,7 @@ export const ReportSosPage: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setSubmitError(null);
     const errs = validate();
     setErrors(errs);
     if (Object.keys(errs).length > 0) {
@@ -127,23 +179,38 @@ export const ReportSosPage: React.FC = () => {
       return;
     }
 
-    const created = addIncident({
-      title: title.trim(),
-      description: description.trim(),
-      category,
-      severity,
-      status: 'reported',
-      reporterName: reporterName.trim(),
-      reporterContact: reporterContact.trim(),
-      locationName: locationName.trim(),
-      zone,
-      latitude: Number(latitude),
-      longitude: Number(longitude),
-      affectedPeople: Number(affectedPeople),
-    });
+    setSubmitting(true);
+    try {
+      const created = addIncident({
+        title: title.trim(),
+        description: description.trim(),
+        category,
+        severity,
+        status: 'reported',
+        reporterName: reporterName.trim(),
+        reporterContact: reporterContact.trim(),
+        locationName: locationName.trim(),
+        zone,
+        latitude: Number(latitude),
+        longitude: Number(longitude),
+        affectedPeople: Number(affectedPeople),
+      });
 
-    setSubmittedIncident(created);
-    showToast(`Emergency report ${created.id} saved locally as Demo Data.`, 'success');
+      setSubmittedIncident(created);
+      showToast(
+        `Emergency report ${created.id} saved and ready to route from the nearest rescue team.`,
+        'success'
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Failed to save SOS report. Please try again.';
+      setSubmitError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const resetForm = () => {
@@ -160,6 +227,7 @@ export const ReportSosPage: React.FC = () => {
     setGpsStatus('idle');
     setGpsMessage('');
     setErrors({});
+    setSubmitError(null);
     setSubmittedIncident(null);
   };
 
@@ -206,13 +274,42 @@ export const ReportSosPage: React.FC = () => {
           </div>
         </dl>
 
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#20D6A0]/35 bg-[#081A1D] px-4 py-3">
+          <div>
+            <p className="font-mono text-[10px] font-semibold tracking-wider text-[#20D6A0]">
+              PRIMARY RESCUE TEAM CONTACT
+            </p>
+            <p className="mt-0.5 text-sm font-semibold text-[#E8EEF7]">
+              {PRIMARY_RESCUE_CONTACT.name} ·{' '}
+              <span className="font-mono text-[#58DAF9]">{PRIMARY_RESCUE_CONTACT.displayPhone}</span>
+            </p>
+          </div>
+          <div className="flex gap-2">
+            <a
+              href={PRIMARY_RESCUE_CONTACT.telHref}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-[#20D6A0]/45 bg-[#20D6A0]/15 px-3 text-xs font-semibold text-[#20D6A0] hover:bg-[#20D6A0]/25"
+            >
+              <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+              Call
+            </a>
+            <button
+              type="button"
+              onClick={handleCopyRescuePhone}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-[#1D2B40] bg-[#0B1423] px-3 text-xs font-medium text-[#E8EEF7] hover:bg-[#111D30]"
+            >
+              {copiedContact ? <Check className="h-3.5 w-3.5 text-[#20D6A0]" /> : <Copy className="h-3.5 w-3.5" />}
+              {copiedContact ? 'Copied' : 'Copy'}
+            </button>
+          </div>
+        </div>
+
         <div className="mt-6 flex flex-wrap gap-3">
           <Link
-            to={`/map?focus=${submittedIncident.id}`}
-            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-500"
+            to={`/dashboard?select=${encodeURIComponent(submittedIncident.id)}`}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-sky-600 px-4 text-sm font-medium text-white hover:bg-sky-500"
           >
             <MapPin className="h-4 w-4" aria-hidden="true" />
-            View on Map
+            Open in Command Center & Route
           </Link>
           <Link
             to={`/ai-intelligence?incident=${submittedIncident.id}`}
@@ -391,15 +488,22 @@ export const ReportSosPage: React.FC = () => {
             </p>
           )}
 
-          <LocationPickerMap
-            latitude={latitude}
-            longitude={longitude}
-            onSelect={(lat, lng) => {
-              setLatitude(String(lat));
-              setLongitude(String(lng));
-              setErrors((p) => ({ ...p, latitude: undefined, longitude: undefined }));
-            }}
-          />
+          <ErrorBoundary
+            compact
+            fallbackTitle="Location picker map failed to load"
+            fallbackDescription="Enter latitude and longitude directly below or click Retry View."
+          >
+            <LocationPickerMap
+              latitude={latitude}
+              longitude={longitude}
+              onSelect={(lat, lng) => {
+                setLatitude(String(lat));
+                setLongitude(String(lng));
+                setErrors((p) => ({ ...p, latitude: undefined, longitude: undefined }));
+                void applyReverseGeocode(lat, lng);
+              }}
+            />
+          </ErrorBoundary>
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
@@ -451,7 +555,7 @@ export const ReportSosPage: React.FC = () => {
                   setLatitude(e.target.value);
                   if (errors.latitude) setErrors((p) => ({ ...p, latitude: undefined }));
                 }}
-                placeholder="37.7955"
+                placeholder="22.5726"
                 className="mt-1.5 min-h-[44px] w-full rounded-lg border border-[#1F304A] bg-[#080F1C] px-3.5 font-mono text-sm tabular-nums text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
               />
               {errors.latitude && <p className="mt-1.5 text-xs text-red-400">{errors.latitude}</p>}
@@ -470,7 +574,7 @@ export const ReportSosPage: React.FC = () => {
                   setLongitude(e.target.value);
                   if (errors.longitude) setErrors((p) => ({ ...p, longitude: undefined }));
                 }}
-                placeholder="-122.3937"
+                placeholder="88.3639"
                 className="mt-1.5 min-h-[44px] w-full rounded-lg border border-[#1F304A] bg-[#080F1C] px-3.5 font-mono text-sm tabular-nums text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
               />
               {errors.longitude && <p className="mt-1.5 text-xs text-red-400">{errors.longitude}</p>}
@@ -494,27 +598,116 @@ export const ReportSosPage: React.FC = () => {
           </div>
         </div>
 
+        {submitError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-lg border border-red-500/45 bg-red-500/12 px-4 py-3 text-xs text-red-200"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
+            <span>{submitError}</span>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-end gap-3 border-t border-[#1F304A] pt-5">
           <button
             type="button"
             onClick={resetForm}
-            className="min-h-[44px] rounded-lg border border-[#1F304A] px-4 text-sm font-medium text-slate-300 hover:bg-[#17253B] hover:text-white"
+            disabled={submitting}
+            className="min-h-[44px] rounded-lg border border-[#1F304A] px-4 text-sm font-medium text-slate-300 hover:bg-[#17253B] hover:text-white disabled:opacity-50"
           >
             Clear Form
           </button>
           <button
             type="submit"
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-red-600 px-6 text-sm font-semibold text-white transition-colors hover:bg-red-500"
+            disabled={submitting}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-red-600 px-6 text-sm font-semibold text-white transition-colors hover:bg-red-500 disabled:opacity-60"
           >
-            <Send className="h-4 w-4" aria-hidden="true" />
-            Submit SOS Report
+            {submitting ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Send className="h-4 w-4" aria-hidden="true" />
+            )}
+            {submitting ? 'Submitting SOS...' : 'Submit SOS Report'}
           </button>
         </div>
       </form>
 
       {/* Right Context Column */}
       <div className="space-y-5">
-        <div className="rounded-xl border border-[#1F304A] bg-[#111C2E] p-5">
+        {nearestUnitMatch && (
+          <div className="rounded-xl border border-sky-500/40 bg-[#081523] p-5">
+            <p className="font-mono text-[10px] font-semibold tracking-wider text-sky-400">
+              NEAREST RESCUE TEAM (AUTO-ASSIGN)
+            </p>
+            <p className="mt-1.5 text-base font-semibold text-[#E8EEF7]">
+              {nearestUnitMatch.unit.name}
+            </p>
+            <p className="mt-0.5 text-xs text-slate-400">
+              {nearestUnitMatch.unit.region || nearestUnitMatch.unit.locationName}
+            </p>
+            <div className="mt-2.5 flex items-center gap-4 border-y border-[#1e293b] py-2 font-mono text-xs tabular-nums">
+              <span className="text-slate-300">
+                Dist: <strong className="text-white">{nearestUnitMatch.km.toFixed(1)} km</strong>
+              </span>
+              <span className="text-slate-300">
+                ETA:{' '}
+                <strong className="text-[#20D6A0]">
+                  {nearestUnitMatch.etaMin === 0 ? 'On Scene' : `${nearestUnitMatch.etaMin} min`}
+                </strong>
+              </span>
+            </div>
+            <a
+              href={`tel:${sanitizePhoneHref(nearestUnitMatch.unit.phone)}`}
+              className="mt-3 inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg border border-[#20D6A0]/45 bg-[#20D6A0]/15 px-3 text-xs font-semibold text-[#20D6A0] hover:bg-[#20D6A0]/25"
+            >
+              <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+              Call {formatDisplayPhoneNumber(nearestUnitMatch.unit.phone)}
+            </a>
+          </div>
+        )}
+
+        <div className="rounded-xl border border-[#20D6A0]/35 bg-[#081A1D] p-5">
+          <p className="font-mono text-[10px] font-semibold tracking-wider text-[#20D6A0]">
+            PRIMARY RESCUE TEAM CONTACT
+          </p>
+          <p className="mt-1.5 text-base font-semibold text-[#E8EEF7]">
+            {PRIMARY_RESCUE_CONTACT.name}
+          </p>
+          <a
+            href={PRIMARY_RESCUE_CONTACT.telHref}
+            className="mt-0.5 inline-block font-mono text-sm text-[#58DAF9] hover:underline"
+          >
+            {PRIMARY_RESCUE_CONTACT.displayPhone}
+          </a>
+          <div className="mt-3 flex gap-2">
+            <a
+              href={PRIMARY_RESCUE_CONTACT.telHref}
+              className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#20D6A0]/45 bg-[#20D6A0]/15 px-3 text-xs font-semibold text-[#20D6A0] hover:bg-[#20D6A0]/25"
+            >
+              <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+              Call Team
+            </a>
+            <button
+              type="button"
+              onClick={handleCopyRescuePhone}
+              className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#1D2B40] bg-[#0B1423] px-3 text-xs font-medium text-[#E8EEF7] hover:bg-[#111D30]"
+            >
+              {copiedContact ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-[#20D6A0]" aria-hidden="true" />
+                  Copied
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  Copy Number
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-[#1D2B40] bg-[#0B1423] p-5">
           <h3 className="font-display text-sm font-semibold text-white">Reporting Guidance</h3>
           <ul className="mt-3 space-y-2.5 text-xs leading-relaxed text-slate-300">
             <li>Include visible hazards (rising water, downed wires, gas odor, or unstable structures).</li>

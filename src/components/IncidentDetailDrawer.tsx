@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { MapPin, Phone, Sparkles, Trash2, Users, X } from 'lucide-react';
+import { Check, Copy, MapPin, Phone, Send, Sparkles, Trash2, Users, X } from 'lucide-react';
+import { PRIMARY_RESCUE_CONTACT } from '../config/env';
 import { Incident, IncidentStatus } from '../types/rescue';
+import { copyToClipboard } from '../utils/clipboard';
 import { SeverityLabel, STATUS_META } from './SeverityLabel';
 import { formatCoord, formatTimestamp } from '../utils/formatters';
 
@@ -25,6 +27,7 @@ export const IncidentDetailDrawer: React.FC<IncidentDetailDrawerProps> = ({
   const [assignedTeam, setAssignedTeam] = useState('');
   const [notes, setNotes] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [copiedPhone, setCopiedPhone] = useState(false);
 
   useEffect(() => {
     if (incident) {
@@ -32,10 +35,25 @@ export const IncidentDetailDrawer: React.FC<IncidentDetailDrawerProps> = ({
       setAssignedTeam(incident.assignedTeam ?? '');
       setNotes(incident.notes ?? '');
       setConfirmDelete(false);
+      setCopiedPhone(false);
     }
   }, [incident]);
 
   if (!incident) return null;
+
+  const handleCopyPhone = async () => {
+    const ok = await copyToClipboard(PRIMARY_RESCUE_CONTACT.phone);
+    if (ok) {
+      setCopiedPhone(true);
+      window.setTimeout(() => setCopiedPhone(false), 1800);
+    }
+  };
+
+  const handleDispatchPrimary = () => {
+    const teamLabel = `${PRIMARY_RESCUE_CONTACT.name} (${PRIMARY_RESCUE_CONTACT.displayPhone})`;
+    setAssignedTeam(teamLabel);
+    setStatus('dispatched');
+  };
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
@@ -123,9 +141,9 @@ export const IncidentDetailDrawer: React.FC<IncidentDetailDrawerProps> = ({
                 onClose();
                 navigate(`/map?focus=${incident.id}`);
               }}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#1F304A] bg-[#111C2E] px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:bg-[#17253B] hover:text-white"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#1D2B40] bg-[#0B1423] px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:bg-[#111D30] hover:text-white"
             >
-              <MapPin className="h-3.5 w-3.5 text-blue-400" aria-hidden="true" />
+              <MapPin className="h-3.5 w-3.5 text-[#16C7F4]" aria-hidden="true" />
               View on Map
             </button>
             <button
@@ -134,11 +152,57 @@ export const IncidentDetailDrawer: React.FC<IncidentDetailDrawerProps> = ({
                 onClose();
                 navigate(`/ai-intelligence?incident=${incident.id}`);
               }}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#1F304A] bg-[#111C2E] px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:bg-[#17253B] hover:text-white"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#1D2B40] bg-[#0B1423] px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:bg-[#111D30] hover:text-white"
             >
-              <Sparkles className="h-3.5 w-3.5 text-blue-400" aria-hidden="true" />
+              <Sparkles className="h-3.5 w-3.5 text-[#16C7F4]" aria-hidden="true" />
               Run AI Analysis
             </button>
+          </div>
+
+          <div className="rounded-lg border border-[#20D6A0]/35 bg-[#081A1D] p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-mono text-[10px] font-semibold tracking-wider text-[#20D6A0]">
+                PRIMARY RESCUE CONTACT
+              </span>
+              <span className="font-mono text-xs text-[#58DAF9]">
+                {PRIMARY_RESCUE_CONTACT.displayPhone}
+              </span>
+            </div>
+            <p className="mt-1 text-sm font-semibold text-[#E8EEF7]">{PRIMARY_RESCUE_CONTACT.name}</p>
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              <a
+                href={PRIMARY_RESCUE_CONTACT.telHref}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-[#20D6A0]/45 bg-[#20D6A0]/15 px-3 text-xs font-semibold text-[#20D6A0] hover:bg-[#20D6A0]/25"
+              >
+                <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+                Call
+              </a>
+              <button
+                type="button"
+                onClick={handleCopyPhone}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-[#1D2B40] bg-[#0B1423] px-3 text-xs font-medium text-[#E8EEF7] hover:bg-[#111D30]"
+              >
+                {copiedPhone ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-[#20D6A0]" aria-hidden="true" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                    Copy Number
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={handleDispatchPrimary}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-[#16C7F4]/45 bg-[#16C7F4]/15 px-3 text-xs font-semibold text-[#58DAF9] hover:bg-[#16C7F4]/25"
+              >
+                <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                Assign &amp; Dispatch
+              </button>
+            </div>
           </div>
 
           <div className="space-y-4">

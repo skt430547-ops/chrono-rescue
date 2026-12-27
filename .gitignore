@@ -1,5 +1,22 @@
+# Dependencies & build outputs
+node_modules/
+build/
+dist/
+coverage/
 
+# Python virtual environment & caches (kept locally, never committed)
 venv/
+.venv/
 __pycache__/
-.env
+*.pyc
+
+# Local environment secrets
+.env*
+!.env.example
+
+# OS & logs
+.DS_Store
+*.log
+
+# Nested local clone artifact
 chrono-rescue/

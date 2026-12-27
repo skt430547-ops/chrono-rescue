@@ -1,9 +1,36 @@
-import { EccIncident, EccMapLayersState, EccOperator, EccResponderUnit } from './types';
+import { MAP_CONFIG, PRIMARY_RESCUE_CONTACT } from '../config/env';
+import {
+  EccBlockedRoad,
+  EccDisasterZone,
+  EccIncident,
+  EccLandmark,
+  EccMapLayersState,
+  EccOperator,
+  EccResponderUnit,
+} from './types';
 
 // All coordinates below are FIXED SIMULATED DEMO COORDINATES around Kolkata, India.
 // They are never randomly generated on refresh.
 
-export const KOLKATA_CENTER: [number, number] = [22.5726, 88.3639];
+export const KOLKATA_CENTER: [number, number] = MAP_CONFIG.kolkataCenter;
+
+export const KOLKATA_LANDMARKS: EccLandmark[] = [
+  { id: 'lm-howrah', name: 'Howrah Bridge', sector: 'Howrah / Riverfront', lat: 22.5851, lng: 88.3468 },
+  { id: 'lm-parkst', name: 'Park Street', sector: 'Central Kolkata', lat: 22.5535, lng: 88.3522 },
+  { id: 'lm-esplanade', name: 'Esplanade / Dharmatala', sector: 'Central Kolkata', lat: 22.5669, lng: 88.3522 },
+  { id: 'lm-sealdah', name: 'Sealdah Station', sector: 'East Central', lat: 22.5673, lng: 88.3709 },
+  { id: 'lm-eden', name: 'Eden Gardens', sector: 'Maidan West', lat: 22.5646, lng: 88.3433 },
+  { id: 'lm-saltlake', name: 'Salt Lake Stadium', sector: 'Bidhannagar', lat: 22.5688, lng: 88.4086 },
+  { id: 'lm-sector5', name: 'Salt Lake Sector V', sector: 'Bidhannagar East', lat: 22.5798, lng: 88.4316 },
+  { id: 'lm-ballygunge', name: 'Ballygunge', sector: 'South Kolkata', lat: 22.5236, lng: 88.3665 },
+  { id: 'lm-jadavpur', name: 'Jadavpur 8B', sector: 'South Kolkata', lat: 22.4989, lng: 88.3714 },
+  { id: 'lm-behala', name: 'Behala Chowrasta', sector: 'South West', lat: 22.4872, lng: 88.3125 },
+  { id: 'lm-newtown', name: 'New Town Action Area I', sector: 'New Town', lat: 22.5815, lng: 88.4632 },
+  { id: 'lm-dumdum', name: 'Dum Dum Airport', sector: 'North Kolkata', lat: 22.652, lng: 88.4463 },
+  { id: 'lm-kgp-jn', name: 'Kharagpur Junction', sector: 'Kharagpur / West Midnapore', lat: 22.3396, lng: 87.325 },
+  { id: 'lm-iit-kgp', name: 'IIT Kharagpur', sector: 'Kharagpur', lat: 22.3149, lng: 87.3105 },
+  { id: 'lm-midnapore', name: 'Midnapore Town', sector: 'West Midnapore', lat: 22.4257, lng: 87.3199 },
+];
 
 export const DEFAULT_LAYERS: EccMapLayersState = {
   incidents: true,
@@ -13,10 +40,19 @@ export const DEFAULT_LAYERS: EccMapLayersState = {
   disasterZones: true,
   blockedRoads: true,
   eventLayers: true,
-  darkBasemap: true,
+  routeLines: true,
+  darkBasemap: MAP_CONFIG.defaultStyle === 'dark',
 };
 
 export const DEMO_OPERATORS: EccOperator[] = [
+  {
+    id: 'op-0',
+    name: PRIMARY_RESCUE_CONTACT.name,
+    role: PRIMARY_RESCUE_CONTACT.role,
+    availability: 'Available',
+    phone: PRIMARY_RESCUE_CONTACT.displayPhone,
+    isPrimaryContact: true,
+  },
   { id: 'op-1', name: 'Ananya Sen', role: 'Lead Dispatcher', availability: 'Available' },
   { id: 'op-2', name: 'Rohan Mukherjee', role: 'Fire & Rescue Desk', availability: 'Busy' },
   { id: 'op-3', name: 'Priyanka Das', role: 'Medical Triage Lead', availability: 'Available' },
@@ -33,6 +69,8 @@ export const DEMO_RESPONDERS: EccResponderUnit[] = [
     latitude: 22.5535,
     longitude: 88.3522,
     locationName: 'Park Street Crossing',
+    region: 'Central Kolkata',
+    phone: '6294498758',
   },
   {
     id: 'RSP-02',
@@ -42,6 +80,8 @@ export const DEMO_RESPONDERS: EccResponderUnit[] = [
     latitude: 22.5831,
     longitude: 88.3489,
     locationName: 'Howrah Riverfront Slip',
+    region: 'Howrah / Riverfront',
+    phone: '6294498758',
   },
   {
     id: 'RSP-03',
@@ -51,6 +91,8 @@ export const DEMO_RESPONDERS: EccResponderUnit[] = [
     latitude: 22.5648,
     longitude: 88.3461,
     locationName: 'Eden Gardens Gate 4',
+    region: 'Maidan / Central Kolkata',
+    phone: '6294498758',
   },
   {
     id: 'RSP-04',
@@ -60,6 +102,8 @@ export const DEMO_RESPONDERS: EccResponderUnit[] = [
     latitude: 22.5699,
     longitude: 88.4092,
     locationName: 'Salt Lake Stadium Plaza',
+    region: 'Bidhannagar / Salt Lake',
+    phone: '6294498758',
   },
   {
     id: 'RSP-05',
@@ -69,17 +113,47 @@ export const DEMO_RESPONDERS: EccResponderUnit[] = [
     latitude: 22.5236,
     longitude: 88.3665,
     locationName: 'Ballygunge Depot',
+    region: 'South Kolkata',
+    phone: '6294498758',
+  },
+  {
+    id: 'RSP-KGP-01',
+    name: `Kharagpur Rapid Unit (${PRIMARY_RESCUE_CONTACT.name})`,
+    type: 'Flood Rescue',
+    status: 'Active',
+    latitude: 22.346,
+    longitude: 87.232,
+    locationName: 'Kharagpur Rescue Station',
+    region: 'Kharagpur / West Midnapore',
+    phone: '6294498758',
+  },
+  {
+    id: 'RSP-MID-01',
+    name: 'Midnapore District Hub M-01',
+    type: 'Medical',
+    status: 'Standby',
+    latitude: 22.4257,
+    longitude: 87.3199,
+    locationName: 'Midnapore Civil Control',
+    region: 'Midnapore',
+    phone: '6294498758',
+  },
+  {
+    id: 'RSP-SLG-01',
+    name: 'Siliguri North Hub S-01',
+    type: 'Fire',
+    status: 'Standby',
+    latitude: 26.7271,
+    longitude: 88.3953,
+    locationName: 'Siliguri Junction Base',
+    region: 'North Bengal',
+    phone: '6294498758',
   },
 ];
 
-export const DISASTER_ZONES: Array<{
-  name: string;
-  mode: 'disaster' | 'world_cup';
-  coords: [number, number][];
-  color: string;
-  fill: string;
-}> = [
+export const DISASTER_ZONES: EccDisasterZone[] = [
   {
+    id: 'zone-central-flood',
     name: 'Central Kolkata Monsoon Flood Zone (Simulated)',
     mode: 'disaster',
     coords: [
@@ -93,6 +167,7 @@ export const DISASTER_ZONES: Array<{
     fill: '#B45309',
   },
   {
+    id: 'zone-sector5-waterlog',
     name: 'Salt Lake Sector V Waterlogging Zone (Simulated)',
     mode: 'disaster',
     coords: [
@@ -106,8 +181,9 @@ export const DISASTER_ZONES: Array<{
   },
 ];
 
-export const BLOCKED_ROADS: Array<{ name: string; coords: [number, number][] }> = [
+export const BLOCKED_ROADS: EccBlockedRoad[] = [
   {
+    id: 'road-strand-north',
     name: 'Strand Road Northbound — Waterlogged (Simulated)',
     coords: [
       [22.589, 88.347],
@@ -116,6 +192,7 @@ export const BLOCKED_ROADS: Array<{ name: string; coords: [number, number][] }> 
     ],
   },
   {
+    id: 'road-em-bypass',
     name: 'EM Bypass near Chingrighata — Detour Active (Simulated)',
     coords: [
       [22.567, 88.406],
@@ -124,6 +201,7 @@ export const BLOCKED_ROADS: Array<{ name: string; coords: [number, number][] }> 
     ],
   },
   {
+    id: 'road-ajc-flyover',
     name: 'AJC Bose Flyover Ramp — Accident Closure (Simulated)',
     coords: [
       [22.548, 88.352],

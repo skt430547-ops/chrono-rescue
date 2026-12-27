@@ -51,6 +51,7 @@ export interface EccIncident {
   callerContact?: string;
   affectedPeople?: number;
   assignedOperatorId?: string;
+  assignedResponderId?: string;
   callNotes?: string;
   history: EccHistoryEntry[];
   isSimulated: true;
@@ -61,6 +62,8 @@ export interface EccOperator {
   name: string;
   role: string;
   availability: 'Available' | 'Busy' | 'Offline';
+  phone?: string;
+  isPrimaryContact?: boolean;
 }
 
 export interface EccResponderUnit {
@@ -71,6 +74,34 @@ export interface EccResponderUnit {
   latitude: number;
   longitude: number;
   locationName: string;
+  region?: string;
+  phone?: string;
+  assignedIncidentId?: string;
+}
+
+export interface EccDisasterZone {
+  id: string;
+  name: string;
+  mode: 'disaster' | 'world_cup';
+  coords: [number, number][];
+  color: string;
+  fill: string;
+  isCustom?: boolean;
+}
+
+export interface EccBlockedRoad {
+  id: string;
+  name: string;
+  coords: [number, number][];
+  isCustom?: boolean;
+}
+
+export interface EccLandmark {
+  id: string;
+  name: string;
+  sector: string;
+  lat: number;
+  lng: number;
 }
 
 export interface EccMapLayersState {
@@ -81,6 +112,7 @@ export interface EccMapLayersState {
   disasterZones: boolean;
   blockedRoads: boolean;
   eventLayers: boolean;
+  routeLines: boolean;
   darkBasemap: boolean;
 }
 
@@ -92,5 +124,15 @@ export interface EccTriageResult {
   recommendedAction: string;
   missingFields: string[];
   explanation: string;
-  isDemoFallback: true;
+  source?: 'gemini' | 'local_fallback';
+  model?: string;
+  isDemoFallback: boolean;
+}
+
+export interface RescueContactEntry {
+  id: string;
+  name: string;
+  role: string;
+  phone: string;
+  isCustom?: boolean;
 }

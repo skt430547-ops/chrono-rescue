@@ -7,11 +7,13 @@ import {
   Map,
   Menu,
   Package,
+  Phone,
   Radio,
   Settings,
   ShieldAlert,
   X,
 } from 'lucide-react';
+import { PRIMARY_RESCUE_CONTACT } from '../config/env';
 import { COORDINATOR_AVATAR_PATH } from '../data/demoData';
 import { useRescueStore } from '../hooks/useRescueStore';
 
@@ -99,8 +101,26 @@ export const AppLayout: React.FC = () => {
         ))}
       </nav>
 
-      <div className="border-t border-[#1D2B40] p-4">
-        <div className="flex items-center gap-3">
+      <div className="border-t border-[#1D2B40] p-3">
+        <a
+          href={PRIMARY_RESCUE_CONTACT.telHref}
+          className="mb-3 flex items-center justify-between gap-2 rounded-md border border-[#20D6A0]/35 bg-[#081A1D] px-2.5 py-2 transition-colors hover:border-[#20D6A0]/65"
+        >
+          <div className="min-w-0">
+            <p className="font-mono text-[8px] font-semibold tracking-wider text-[#20D6A0]">
+              RESCUE HOTLINE
+            </p>
+            <p className="truncate text-xs font-semibold text-[#E8EEF7]">
+              {PRIMARY_RESCUE_CONTACT.name}
+            </p>
+            <p className="font-mono text-[10px] text-[#58DAF9]">
+              {PRIMARY_RESCUE_CONTACT.displayPhone}
+            </p>
+          </div>
+          <Phone className="h-4 w-4 shrink-0 text-[#20D6A0]" aria-hidden="true" />
+        </a>
+
+        <div className="flex items-center gap-3 px-1">
           {!avatarFailed ? (
             <img
               src={COORDINATOR_AVATAR_PATH}

@@ -8,13 +8,13 @@ const now = Date.now();
 const hoursAgo = (h: number) => new Date(now - h * 3600 * 1000).toISOString();
 
 export const INITIAL_SETTINGS: AppSettings = {
-  coordinatorName: 'Elena Vance',
-  coordinatorRole: 'Operations Coordinator',
-  regionName: 'Bay Harbor Coastal Sector (Demo)',
+  coordinatorName: 'SK Tamim',
+  coordinatorRole: 'Primary Rescue Contact',
+  regionName: 'Kolkata Metropolitan Sector (Demo)',
   mapTileStyle: 'dark',
-  autoRefreshDisplay: false,
+  autoRefreshDisplay: true,
   showDemoBanner: true,
-  defaultZoom: 11,
+  defaultZoom: 12,
 };
 
 export const INITIAL_INCIDENTS: Incident[] = [
@@ -451,12 +451,13 @@ export const DEMO_INCIDENT_TREND = [
 
 export const ZONES = [
   'All Zones',
-  'North Harbor',
-  'East Port',
-  'Central District',
-  'East Hills',
-  'South Market',
-  'Marin Cove',
+  'Central Kolkata',
+  'Howrah / Riverfront',
+  'Salt Lake / Bidhannagar',
+  'South Kolkata',
+  'North Kolkata',
+  'Behala / South West',
+  'New Town / East',
 ];
 
 export const CATEGORIES = [

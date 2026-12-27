@@ -20,7 +20,7 @@ const ToggleRow: React.FC<ToggleRowProps> = ({ label, checked, onChange }) => {
       role="switch"
       aria-checked={checked}
       onClick={onChange}
-      className="flex w-full items-center justify-between gap-2 rounded-md border border-[#1D2B40] bg-[#0B1423]/95 px-2.5 py-1.5 text-left transition-colors hover:border-[#2C405E]"
+      className="flex w-full items-center justify-between gap-2 rounded-md border border-[#1e293b] bg-[#0f1722]/95 px-2.5 py-1.5 text-left transition-colors hover:border-[#2C405E]"
     >
       <span className="truncate text-[11px] font-medium text-[#E8EEF7]">{label}</span>
       <span className="flex shrink-0 items-center gap-1.5">
@@ -53,11 +53,11 @@ export const MapLayers: React.FC<MapLayersProps> = ({ layers, onToggle }) => {
   const [collapsed, setCollapsed] = useState(false);
 
   return (
-    <div className="pointer-events-auto w-[212px] overflow-hidden rounded-lg border border-[#1D2B40] bg-[#050B16]/90 shadow-2xl backdrop-blur-md">
+    <div className="pointer-events-auto w-[212px] overflow-hidden rounded-lg border border-[#1e293b] bg-[#080c12]/92 shadow-2xl backdrop-blur-md">
       <button
         type="button"
         onClick={() => setCollapsed((v) => !v)}
-        className="flex w-full items-center justify-between border-b border-[#1D2B40] bg-[#0B1423]/95 px-3 py-2 text-left"
+        className="flex w-full items-center justify-between border-b border-[#1e293b] bg-[#0f1722]/95 px-3 py-2 text-left"
       >
         <span className="flex items-center gap-1.5 font-mono text-[10px] font-semibold tracking-[0.14em] text-[#E8EEF7]">
           <Layers className="h-3.5 w-3.5 text-[#16C7F4]" aria-hidden="true" />
@@ -101,7 +101,7 @@ export const MapLayers: React.FC<MapLayersProps> = ({ layers, onToggle }) => {
             />
           </section>
 
-          <section className="space-y-1.5 border-t border-[#1D2B40] pt-2">
+          <section className="space-y-1.5 border-t border-[#1e293b] pt-2">
             <div className="flex items-baseline justify-between gap-2 px-0.5">
               <span className="font-mono text-[9px] font-semibold tracking-wider text-[#FF9B42]">
                 DISASTER
@@ -127,7 +127,7 @@ export const MapLayers: React.FC<MapLayersProps> = ({ layers, onToggle }) => {
             />
           </section>
 
-          <section className="space-y-1.5 border-t border-[#1D2B40] pt-2">
+          <section className="space-y-1.5 border-t border-[#1e293b] pt-2">
             <div className="flex items-baseline justify-between gap-2 px-0.5">
               <span className="font-mono text-[9px] font-semibold tracking-wider text-[#C084FC]">
                 WORLD CUP
@@ -143,17 +143,33 @@ export const MapLayers: React.FC<MapLayersProps> = ({ layers, onToggle }) => {
             />
           </section>
 
-          <section className="space-y-1.5 border-t border-[#1D2B40] pt-2">
+          <section className="space-y-1.5 border-t border-[#1e293b] pt-2">
+            <div className="flex items-baseline justify-between gap-2 px-0.5">
+              <span className="font-mono text-[9px] font-semibold tracking-wider text-[#20D6A0]">
+                DISPATCH
+              </span>
+              <span className="truncate font-mono text-[8px] text-[#5C6E87]">
+                Corridors & ETA
+              </span>
+            </div>
+            <ToggleRow
+              label="Route Lines"
+              checked={layers.routeLines}
+              onChange={() => onToggle('routeLines')}
+            />
+          </section>
+
+          <section className="space-y-1.5 border-t border-[#1e293b] pt-2">
             <div className="flex items-baseline justify-between gap-2 px-0.5">
               <span className="font-mono text-[9px] font-semibold tracking-wider text-[#8292A8]">
                 BASEMAP
               </span>
               <span className="truncate font-mono text-[8px] text-[#5C6E87]">
-                {layers.darkBasemap ? 'Dark Matter' : 'OSM Standard'}
+                {layers.darkBasemap ? 'Dark Matter' : 'Light (CARTO/OSM)'}
               </span>
             </div>
             <ToggleRow
-              label="Dark Canvas"
+              label={layers.darkBasemap ? 'Dark Map' : 'Light Map'}
               checked={layers.darkBasemap}
               onChange={() => onToggle('darkBasemap')}
             />

@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { PhoneCall, PhoneOff, Radio } from 'lucide-react';
+import { Check, Copy, Phone, PhoneCall, PhoneOff, Radio } from 'lucide-react';
+import { PRIMARY_RESCUE_CONTACT } from '../../config/env';
 import { EccIncident } from '../../ecc/types';
+import { copyToClipboard } from '../../utils/clipboard';
 
 interface LiveVoicePanelProps {
   incident: EccIncident;
@@ -26,6 +28,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   const [callActive, setCallActive] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [draftNotes, setDraftNotes] = useState(incident.callNotes ?? '');
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     setCallActive(false);
@@ -54,12 +57,53 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     );
   };
 
+  const handleCopyRescuePhone = async () => {
+    const ok = await copyToClipboard(PRIMARY_RESCUE_CONTACT.phone);
+    if (ok) {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    }
+  };
+
   return (
     <div className="space-y-3">
       {/* Honest Demo Disclaimer */}
       <div className="rounded-md border border-[#F5CE55]/35 bg-[#2B2412]/70 px-2.5 py-2 text-[10px] leading-relaxed text-[#F7DA78]">
         <strong className="font-mono tracking-wider">SIMULATED DEMO CALL</strong> — No real phone
-        calls are placed or recorded.
+        calls are placed or recorded inside the simulator. Use the direct line below to dial the
+        rescue team.
+      </div>
+
+      {/* Direct Rescue Contact Dial Card */}
+      <div className="rounded-md border border-[#20D6A0]/35 bg-[#081A1D] p-2.5">
+        <p className="font-mono text-[9px] font-semibold tracking-wider text-[#20D6A0]">
+          RESCUE TEAM HOTLINE
+        </p>
+        <div className="mt-1 flex items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-semibold text-[#E8EEF7]">{PRIMARY_RESCUE_CONTACT.name}</p>
+            <p className="font-mono text-[10px] text-[#58DAF9]">
+              {PRIMARY_RESCUE_CONTACT.displayPhone}
+            </p>
+          </div>
+          <div className="flex gap-1.5">
+            <a
+              href={PRIMARY_RESCUE_CONTACT.telHref}
+              className="inline-flex h-[28px] items-center gap-1 rounded border border-[#20D6A0]/45 bg-[#20D6A0]/15 px-2 text-[10px] font-semibold text-[#20D6A0] hover:bg-[#20D6A0]/25"
+            >
+              <Phone className="h-3 w-3" aria-hidden="true" />
+              <span>Dial</span>
+            </a>
+            <button
+              type="button"
+              onClick={handleCopyRescuePhone}
+              aria-label="Copy rescue team phone number"
+              className="inline-flex h-[28px] items-center gap-1 rounded border border-[#1D2B40] bg-[#0B1423] px-2 text-[10px] text-[#E8EEF7] hover:bg-[#111D30]"
+            >
+              {copied ? <Check className="h-3 w-3 text-[#20D6A0]" /> : <Copy className="h-3 w-3" />}
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Caller Status Card */}

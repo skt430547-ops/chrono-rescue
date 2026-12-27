@@ -73,6 +73,7 @@ export function runDemoAiTriage(incident: EccIncident): EccTriageResult {
     recommendedAction,
     missingFields,
     explanation,
+    source: 'local_fallback',
     isDemoFallback: true,
   };
 }

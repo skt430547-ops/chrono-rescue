@@ -1,7 +1,8 @@
-import React from 'react';
-import { AlertCircle, ShieldAlert, Sparkles } from 'lucide-react';
-import { EccIncident } from '../../ecc/types';
+import React, { useEffect, useState } from 'react';
+import { AlertCircle, Loader2, ShieldAlert, Sparkles } from 'lucide-react';
+import { EccIncident, EccTriageResult } from '../../ecc/types';
 import { runDemoAiTriage } from '../../ecc/triageEngine';
+import { fetchAiTriageStatus, requestSmartTriage } from '../../services/aiTriageClient';
 import { SEVERITY_COLORS } from './StatusBadge';
 
 interface TriagePanelProps {
@@ -9,22 +10,90 @@ interface TriagePanelProps {
 }
 
 export const TriagePanel: React.FC<TriagePanelProps> = ({ incident }) => {
-  const result = runDemoAiTriage(incident);
+  const [result, setResult] = useState<EccTriageResult>(() => runDemoAiTriage(incident));
+  const [geminiConfigured, setGeminiConfigured] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [fallbackNote, setFallbackNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetchAiTriageStatus().then((status) => {
+      if (active) setGeminiConfigured(status.configured);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setResult(runDemoAiTriage(incident));
+    setFallbackNote(null);
+  }, [incident]);
+
+  const handleRunGemini = async () => {
+    setRunning(true);
+    setFallbackNote(null);
+    const res = await requestSmartTriage(incident);
+    setResult(res.result);
+    if (res.fallbackReason) {
+      setFallbackNote(res.fallbackReason);
+    }
+    setRunning(false);
+  };
+
   const sevMeta = SEVERITY_COLORS[result.severity];
+  const isGemini = result.source === 'gemini';
 
   return (
     <div className="space-y-3">
-      {/* Transparent Demo AI Disclosure */}
-      <div className="flex items-center justify-between gap-2 rounded-md border border-[#16C7F4]/30 bg-[#16C7F4]/8 px-2.5 py-1.5">
-        <span className="inline-flex items-center gap-1.5 font-mono text-[9px] font-semibold tracking-wider text-[#58DAF9]">
-          <Sparkles className="h-3 w-3" aria-hidden="true" />
-          DEMO AI ANALYSIS
-        </span>
-        <span className="font-mono text-[8px] text-[#8292A8]">RULE-BASED</span>
+      {/* AI Source Banner + On-Demand Server-Side Gemini Analysis */}
+      <div
+        className={`rounded-md border px-2.5 py-2 ${
+          isGemini
+            ? 'border-[#20D6A0]/40 bg-[#20D6A0]/10'
+            : 'border-[#16C7F4]/30 bg-[#16C7F4]/8'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span
+            className={`inline-flex items-center gap-1.5 font-mono text-[9px] font-semibold tracking-wider ${
+              isGemini ? 'text-[#20D6A0]' : 'text-[#58DAF9]'
+            }`}
+          >
+            <Sparkles className="h-3 w-3" aria-hidden="true" />
+            {isGemini ? 'GEMINI LIVE TRIAGE' : 'LOCAL RULE TRIAGE'}
+          </span>
+          <span className="font-mono text-[8px] text-[#8292A8]">
+            {isGemini ? result.model ?? 'GEMINI-HELIUM' : geminiConfigured ? 'GEMINI READY' : 'FALLBACK'}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleRunGemini}
+          disabled={running}
+          className="mt-2 inline-flex h-[28px] w-full items-center justify-center gap-1.5 rounded border border-[#16C7F4]/45 bg-[#0f1722] px-2 text-[10px] font-semibold text-[#E8EEF7] transition-colors hover:border-[#16C7F4] hover:bg-[#111D30] disabled:opacity-60"
+        >
+          {running ? (
+            <>
+              <Loader2 className="h-3 w-3 animate-spin text-[#16C7F4]" aria-hidden="true" />
+              <span>Analyzing with Gemini...</span>
+            </>
+          ) : (
+            <>
+              <Sparkles className="h-3 w-3 text-[#16C7F4]" aria-hidden="true" />
+              <span>{isGemini ? 'Re-run Gemini Triage' : 'Run Server-Side Gemini Triage'}</span>
+            </>
+          )}
+        </button>
+
+        {fallbackNote && (
+          <p className="mt-1.5 text-[10px] leading-snug text-[#F7DA78]">{fallbackNote}</p>
+        )}
       </div>
 
       {/* Severity & Risk Score */}
-      <div className="rounded-md border border-[#1D2B40] bg-[#0B1423] p-2.5">
+      <div className="rounded-md border border-[#1e293b] bg-[#0f1722] p-2.5">
         <div className="flex items-center justify-between">
           <span className="font-mono text-[9px] tracking-wider text-[#8292A8]">
             RISK ASSESSMENT
@@ -92,7 +161,7 @@ export const TriagePanel: React.FC<TriagePanelProps> = ({ incident }) => {
       </div>
 
       {/* AI Explanation */}
-      <div className="rounded-md border border-[#1D2B40] bg-[#0B1423] p-2.5">
+      <div className="rounded-md border border-[#1e293b] bg-[#0f1722] p-2.5">
         <div className="mb-1 flex items-center gap-1.5 font-mono text-[9px] font-semibold tracking-wider text-[#8292A8]">
           <AlertCircle className="h-3 w-3 text-[#8292A8]" aria-hidden="true" />
           EXPLANATION

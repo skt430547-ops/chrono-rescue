@@ -1,27 +1,53 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
+  BLOCKED_ROADS,
   DEMO_OPERATORS,
   DEMO_RESPONDERS,
   DISASTER_SIM_PACK,
-  INITIAL_ECC_INCIDENTS,
+  DISASTER_ZONES,
   WORLD_CUP_SIM_PACK,
 } from '../ecc/demoData';
 import {
-  loadEccIncidents,
+  NearestResponderMatch,
+  RouteResult,
+  distanceKm,
+  findNearestRescueUnit,
+  resolveResponderForIncident,
+} from '../ecc/geoUtils';
+import {
+  DateDisplayConfig,
+  loadDateDisplayConfig,
+  saveDateDisplayConfig,
+} from '../ecc/dateDisplay';
+import {
+  loadBlockedRoads,
+  loadDisasterZones,
   loadEccLayers,
   loadEccPersona,
-  saveEccIncidents,
+  saveBlockedRoads,
+  saveDisasterZones,
   saveEccLayers,
   saveEccPersona,
 } from '../ecc/storage';
-import { EccIncident, EccMapLayersState, EccPersona, EccStatus } from '../ecc/types';
+import {
+  EccBlockedRoad,
+  EccDisasterZone,
+  EccIncident,
+  EccMapLayersState,
+  EccPersona,
+  EccResponderUnit,
+  EccStatus,
+} from '../ecc/types';
 import { Header, ModeFilterTab } from '../components/ecc/Header';
 import { SimulationToolbar } from '../components/ecc/SimulationToolbar';
 import { IncidentQueue } from '../components/ecc/IncidentQueue';
 import { DisasterMap } from '../components/ecc/DisasterMap';
 import { IncidentDetails } from '../components/ecc/IncidentDetails';
 import { STATUS_LABELS } from '../components/ecc/StatusBadge';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 import { useToast } from '../components/ToastProvider';
+import { useRescueStore } from '../hooks/useRescueStore';
 
 type MobilePane = 'incidents' | 'map' | 'details';
 
@@ -32,47 +58,46 @@ function mergeSimulationPack(
   pack: EccIncident[],
   replaceExisting: boolean
 ): { next: EccIncident[]; addedCount: number } {
-  const now = new Date().toISOString();
-  const stampedPack = pack.map((item) => ({
-    ...item,
-    createdAt: item.createdAt,
-    updatedAt: now,
-  }));
+  // Keep every frozen incident object, timestamp, ID, coordinate, and history entry untouched.
+  const frozenPack = pack.map((item) => ({ ...item }));
 
   if (replaceExisting) {
-    return { next: stampedPack, addedCount: stampedPack.length };
+    return { next: frozenPack, addedCount: frozenPack.length };
   }
 
   const existingIds = new Set(current.map((i) => i.id));
-  const fresh = stampedPack.filter((item) => !existingIds.has(item.id));
+  const fresh = frozenPack.filter((item) => !existingIds.has(item.id));
 
   if (fresh.length > 0) {
     return { next: [...fresh, ...current], addedCount: fresh.length };
   }
 
-  // If the user runs the same simulation again without replacing, append cloned IDs so it always responds visibly
-  const suffix = String(Date.now()).slice(-3);
-  const cloned = stampedPack.map((item) => ({
-    ...item,
-    id: `${item.id}-${suffix}`,
-    history: [
-      {
-        id: makeHistoryId(),
-        time: now,
-        actor: 'Demo Simulation',
-        note: 'Re-injected simulated incident wave.',
-      },
-    ],
-  }));
-  return { next: [...cloned, ...current], addedCount: cloned.length };
+  // Pack incidents are already present — return existing array unchanged (no re-seeding or timestamp mutation).
+  return { next: current, addedCount: 0 };
 }
 
 export const CommandCenterPage: React.FC = () => {
   const { showToast } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const {
+    eccIncidents: incidents,
+    setEccIncidentsState,
+    addEccIncident,
+    updateEccIncident,
+    deleteEccIncident,
+    refreshUnifiedQueue,
+    supabaseConnected,
+    autoRefreshEnabled,
+    setAutoRefreshEnabled,
+  } = useRescueStore();
 
-  const [incidents, setIncidents] = useState<EccIncident[]>(() => loadEccIncidents());
   const [layers, setLayers] = useState<EccMapLayersState>(() => loadEccLayers());
   const [persona, setPersona] = useState<EccPersona>(() => loadEccPersona());
+  const [disasterZones, setDisasterZones] = useState<EccDisasterZone[]>(() => loadDisasterZones());
+  const [blockedRoads, setBlockedRoads] = useState<EccBlockedRoad[]>(() => loadBlockedRoads());
+  const [responders, setResponders] = useState<EccResponderUnit[]>(() => DEMO_RESPONDERS);
+  const [simulatingMovement, setSimulatingMovement] = useState(false);
+  const [dateDisplay, setDateDisplay] = useState<DateDisplayConfig>(() => loadDateDisplayConfig());
 
   const [activeMode, setActiveMode] = useState<ModeFilterTab>('all');
   const [replaceExisting, setReplaceExisting] = useState(false);
@@ -81,21 +106,33 @@ export const CommandCenterPage: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState('all');
   const [operatorFilter, setOperatorFilter] = useState('all');
 
-  const [selectedId, setSelectedId] = useState<string | null>(() => {
-    const initial = loadEccIncidents();
-    return initial[0]?.id ?? null;
-  });
+  const [selectedId, setSelectedId] = useState<string | null>(() => incidents[0]?.id ?? null);
+  const [activeRouteInfo, setActiveRouteInfo] = useState<{
+    incidentId: string;
+    match: NearestResponderMatch;
+    route: RouteResult;
+  } | null>(null);
   const [mobilePane, setMobilePane] = useState<MobilePane>('map');
   const [resetTrigger, setResetTrigger] = useState(0);
   const [lastActionMessage, setLastActionMessage] = useState(
-    'Ready · Local Kolkata demo dataset loaded'
+    'Ready · Universal live map & queue active'
   );
 
-  // Persist to localStorage
+  // Auto-select incident when navigated with ?select=<id> (e.g., from Report SOS)
   useEffect(() => {
-    saveEccIncidents(incidents);
-  }, [incidents]);
+    const requested = searchParams.get('select');
+    if (!requested) return;
+    if (incidents.some((i) => i.id === requested)) {
+      setSelectedId(requested);
+      setLayers((prev) => (prev.routeLines ? prev : { ...prev, routeLines: true }));
+      setLastActionMessage(`Focused SOS ${requested} and active rescue route.`);
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('select');
+      setSearchParams(nextParams, { replace: true });
+    }
+  }, [searchParams, setSearchParams, incidents]);
 
+  // Persist layers, persona, and custom map overlays
   useEffect(() => {
     saveEccLayers(layers);
   }, [layers]);
@@ -104,12 +141,70 @@ export const CommandCenterPage: React.FC = () => {
     saveEccPersona(persona);
   }, [persona]);
 
+  useEffect(() => {
+    saveDisasterZones(disasterZones);
+  }, [disasterZones]);
+
+  useEffect(() => {
+    saveBlockedRoads(blockedRoads);
+  }, [blockedRoads]);
+
+  useEffect(() => {
+    saveDateDisplayConfig(dateDisplay);
+  }, [dateDisplay]);
+
   // Keep selectedId valid if incidents are removed
   useEffect(() => {
     if (selectedId && !incidents.some((i) => i.id === selectedId)) {
       setSelectedId(incidents[0]?.id ?? null);
     }
   }, [incidents, selectedId]);
+
+  // Simulate responder unit movement smoothly toward assigned/dispatched incidents
+  useEffect(() => {
+    if (!simulatingMovement) return;
+    const timer = window.setInterval(() => {
+      setResponders((prevUnits) =>
+        prevUnits.map((unit) => {
+          const targetInc =
+            incidents.find(
+              (inc) => inc.status !== 'resolved' && inc.assignedResponderId === unit.id
+            ) ??
+            incidents.find(
+              (inc) =>
+                inc.status === 'dispatched' &&
+                resolveResponderForIncident(inc, prevUnits)?.unit.id === unit.id
+            );
+
+          if (!targetInc) return unit;
+
+          const dKm = distanceKm(
+            unit.latitude,
+            unit.longitude,
+            targetInc.latitude,
+            targetInc.longitude
+          );
+          if (dKm <= 0.12) {
+            return { ...unit, status: 'Active' };
+          }
+
+          // Move ~14% of remaining distance (min step ~0.001 deg) toward incident
+          const stepFactor = Math.min(0.25, Math.max(0.1, 0.35 / Math.max(dKm, 0.4)));
+          const nextLat = unit.latitude + (targetInc.latitude - unit.latitude) * stepFactor;
+          const nextLng = unit.longitude + (targetInc.longitude - unit.longitude) * stepFactor;
+
+          return {
+            ...unit,
+            latitude: Number(nextLat.toFixed(5)),
+            longitude: Number(nextLng.toFixed(5)),
+            status: 'En Route',
+          };
+        })
+      );
+    }, 1200);
+
+    return () => window.clearInterval(timer);
+  }, [simulatingMovement, incidents]);
 
   const filteredIncidents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -162,10 +257,7 @@ export const CommandCenterPage: React.FC = () => {
   );
 
   const handleToggleLayer = useCallback((key: keyof EccMapLayersState) => {
-    setLayers((prev) => {
-      const next = { ...prev, [key]: !prev[key] };
-      return next;
-    });
+    setLayers((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
 
   const handleSelectIncident = useCallback((id: string) => {
@@ -181,12 +273,17 @@ export const CommandCenterPage: React.FC = () => {
       DISASTER_SIM_PACK,
       replaceExisting
     );
-    setIncidents(next);
-    setSelectedId(next[0]?.id ?? null);
+    if (addedCount > 0 || replaceExisting) {
+      setEccIncidentsState(next, { syncSupabase: true, replaceAll: replaceExisting });
+      setSelectedId(next[0]?.id ?? null);
+    }
     setActiveMode('all');
-    const msg = replaceExisting
-      ? `Disaster simulation replaced queue with ${addedCount} incidents.`
-      : `Disaster simulation added ${addedCount} Kolkata incidents.`;
+    const msg =
+      addedCount === 0 && !replaceExisting
+        ? 'Disaster simulation incidents already loaded (timestamps unchanged).'
+        : replaceExisting
+        ? `Disaster simulation replaced queue with ${addedCount} incidents.`
+        : `Disaster simulation added ${addedCount} Kolkata incidents.`;
     setLastActionMessage(msg);
     showToast(msg, 'info');
   };
@@ -197,38 +294,41 @@ export const CommandCenterPage: React.FC = () => {
       WORLD_CUP_SIM_PACK,
       replaceExisting
     );
-    setIncidents(next);
-    setSelectedId(next[0]?.id ?? null);
+    if (addedCount > 0 || replaceExisting) {
+      setEccIncidentsState(next, { syncSupabase: true, replaceAll: replaceExisting });
+      setSelectedId(next[0]?.id ?? null);
+    }
     setActiveMode('all');
-    const msg = replaceExisting
-      ? `World Cup simulation replaced queue with ${addedCount} incidents.`
-      : `World Cup simulation added ${addedCount} event incidents.`;
+    const msg =
+      addedCount === 0 && !replaceExisting
+        ? 'World Cup simulation incidents already loaded (timestamps unchanged).'
+        : replaceExisting
+        ? `World Cup simulation replaced queue with ${addedCount} incidents.`
+        : `World Cup simulation added ${addedCount} event incidents.`;
     setLastActionMessage(msg);
     showToast(msg, 'info');
   };
 
   const handleClearAll = () => {
-    setIncidents([]);
+    setEccIncidentsState([], { syncSupabase: true, replaceAll: true });
     setSelectedId(null);
-    const msg = 'All demo incidents cleared from queue.';
+    const msg = 'All incidents cleared from unified queue.';
     setLastActionMessage(msg);
     showToast(msg, 'info');
   };
 
   const handleRefresh = () => {
-    if (incidents.length === 0) {
-      setIncidents(INITIAL_ECC_INCIDENTS);
-      setSelectedId(INITIAL_ECC_INCIDENTS[0]?.id ?? null);
-      const msg = `Restored ${INITIAL_ECC_INCIDENTS.length} default Kolkata demo incidents.`;
+    void (async () => {
+      const res = await refreshUnifiedQueue();
+      const msg =
+        res.source === 'supabase'
+          ? `Synced ${res.count} incidents from Supabase.`
+          : res.source === 'restored'
+          ? `Restored ${res.count} default Kolkata incidents.`
+          : `Refreshed ${res.count} incidents from unified queue.`;
       setLastActionMessage(msg);
       showToast(msg, 'success');
-      return;
-    }
-    const stored = loadEccIncidents();
-    setIncidents(stored);
-    const msg = `Synced ${stored.length} incidents from local demo store.`;
-    setLastActionMessage(msg);
-    showToast(msg, 'success');
+    })();
   };
 
   const handleResetView = () => {
@@ -240,8 +340,7 @@ export const CommandCenterPage: React.FC = () => {
     setOperatorFilter('all');
     setResetTrigger((n) => n + 1);
     setMobilePane('map');
-    const msg = 'Map centered on Kolkata & filters cleared.';
-    setLastActionMessage(msg);
+    setLastActionMessage('Map centered on Kolkata & filters cleared.');
   };
 
   const handleAssignOperator = (
@@ -251,50 +350,109 @@ export const CommandCenterPage: React.FC = () => {
   ) => {
     const op = DEMO_OPERATORS.find((o) => o.id === operatorId);
     const now = new Date().toISOString();
-    setIncidents((prev) =>
-      prev.map((inc) => {
-        if (inc.id !== incidentId) return inc;
-        const note =
-          mode === 'assign'
-            ? `Assigned to ${op?.name ?? operatorId} (${op?.role ?? 'Operator'}).`
-            : `Transferred to ${op?.name ?? operatorId} (${op?.role ?? 'Operator'}).`;
-        return {
-          ...inc,
-          assignedOperatorId: operatorId,
-          status: mode === 'transfer' ? 'transferring' : inc.status === 'queued' ? 'dispatched' : inc.status,
-          callStatus: mode === 'transfer' ? 'Transferring To Operator' : inc.callStatus,
-          updatedAt: now,
-          history: [{ id: makeHistoryId(), time: now, actor: persona, note }, ...inc.history],
-        };
-      })
+    const target = incidents.find((i) => i.id === incidentId);
+    const note =
+      mode === 'assign'
+        ? `Assigned to ${op?.name ?? operatorId} (${op?.role ?? 'Operator'}).`
+        : `Transferred to ${op?.name ?? operatorId} (${op?.role ?? 'Operator'}).`;
+    const nextHistory = [{ id: makeHistoryId(), time: now, actor: persona, note }, ...(target?.history ?? [])];
+    const nextStatus: EccStatus =
+      mode === 'transfer'
+        ? 'transferring'
+        : target?.status === 'queued'
+        ? 'dispatched'
+        : target?.status ?? 'dispatched';
+    const nextCallStatus =
+      mode === 'transfer' ? 'Transferring To Operator' : target?.callStatus ?? 'Active Call';
+
+    updateEccIncident(
+      incidentId,
+      (inc) => ({
+        ...inc,
+        assignedOperatorId: operatorId,
+        status: nextStatus,
+        callStatus: nextCallStatus,
+        updatedAt: now,
+        history: nextHistory,
+      }),
+      {
+        assignedOperatorId: operatorId,
+        status: nextStatus,
+        callStatus: nextCallStatus,
+        history: nextHistory,
+      }
     );
+
     const msg = `${mode === 'assign' ? 'Assigned' : 'Transferred'} ${incidentId} to ${op?.name ?? operatorId}.`;
+    setLastActionMessage(msg);
+    showToast(msg, 'success');
+  };
+
+  const handleDispatchResponder = (incidentId: string, responderId: string) => {
+    const unit = responders.find((r) => r.id === responderId);
+    const target = incidents.find((i) => i.id === incidentId);
+    if (!unit || !target) return;
+
+    const now = new Date().toISOString();
+    const km = distanceKm(unit.latitude, unit.longitude, target.latitude, target.longitude);
+    const note = `Dispatched ${unit.name} (${km.toFixed(1)} km away). Live route active.`;
+    const nextHistory = [{ id: makeHistoryId(), time: now, actor: persona, note }, ...target.history];
+
+    setResponders((prev) =>
+      prev.map((r) => (r.id === responderId ? { ...r, status: 'En Route', assignedIncidentId: incidentId } : r))
+    );
+
+    updateEccIncident(
+      incidentId,
+      (inc) => ({
+        ...inc,
+        assignedResponderId: responderId,
+        status: inc.status === 'resolved' ? 'resolved' : 'dispatched',
+        updatedAt: now,
+        history: nextHistory,
+      }),
+      {
+        status: target.status === 'resolved' ? 'resolved' : 'dispatched',
+        history: nextHistory,
+      }
+    );
+
+    setLayers((prev) => (prev.routeLines ? prev : { ...prev, routeLines: true }));
+    const msg = `Dispatched ${unit.name} to ${incidentId} (${km.toFixed(1)} km).`;
     setLastActionMessage(msg);
     showToast(msg, 'success');
   };
 
   const handleStatusChange = (incidentId: string, status: EccStatus) => {
     const now = new Date().toISOString();
-    setIncidents((prev) =>
-      prev.map((inc) => {
-        if (inc.id !== incidentId) return inc;
-        return {
-          ...inc,
-          status,
-          callStatus: status === 'resolved' ? 'Call Ended' : inc.callStatus,
-          updatedAt: now,
-          history: [
-            {
-              id: makeHistoryId(),
-              time: now,
-              actor: persona,
-              note: `Status updated to ${STATUS_LABELS[status]}.`,
-            },
-            ...inc.history,
-          ],
-        };
-      })
+    const target = incidents.find((i) => i.id === incidentId);
+    const nextHistory = [
+      {
+        id: makeHistoryId(),
+        time: now,
+        actor: persona,
+        note: `Status updated to ${STATUS_LABELS[status]}.`,
+      },
+      ...(target?.history ?? []),
+    ];
+    const nextCallStatus = status === 'resolved' ? 'Call Ended' : target?.callStatus ?? 'Active Call';
+
+    updateEccIncident(
+      incidentId,
+      (inc) => ({
+        ...inc,
+        status,
+        callStatus: nextCallStatus,
+        updatedAt: now,
+        history: nextHistory,
+      }),
+      {
+        status,
+        callStatus: nextCallStatus,
+        history: nextHistory,
+      }
     );
+
     const msg = `${incidentId} marked ${STATUS_LABELS[status]}.`;
     setLastActionMessage(msg);
     showToast(msg, 'success');
@@ -302,26 +460,28 @@ export const CommandCenterPage: React.FC = () => {
 
   const handleSaveNotes = (incidentId: string, notes: string) => {
     const now = new Date().toISOString();
-    setIncidents((prev) =>
-      prev.map((inc) =>
-        inc.id === incidentId
-          ? {
-              ...inc,
-              callNotes: notes,
-              updatedAt: now,
-              history: [
-                {
-                  id: makeHistoryId(),
-                  time: now,
-                  actor: persona,
-                  note: 'Updated simulated voice call notes.',
-                },
-                ...inc.history,
-              ],
-            }
-          : inc
-      )
+    const target = incidents.find((i) => i.id === incidentId);
+    const nextHistory = [
+      {
+        id: makeHistoryId(),
+        time: now,
+        actor: persona,
+        note: 'Updated voice call notes.',
+      },
+      ...(target?.history ?? []),
+    ];
+
+    updateEccIncident(
+      incidentId,
+      (inc) => ({
+        ...inc,
+        callNotes: notes,
+        updatedAt: now,
+        history: nextHistory,
+      }),
+      { callNotes: notes, history: nextHistory }
     );
+
     const msg = `Call notes saved for ${incidentId}.`;
     setLastActionMessage(msg);
     showToast(msg, 'success');
@@ -333,30 +493,144 @@ export const CommandCenterPage: React.FC = () => {
     note: string
   ) => {
     const now = new Date().toISOString();
-    setIncidents((prev) =>
-      prev.map((inc) =>
-        inc.id === incidentId
-          ? {
-              ...inc,
-              callStatus,
-              updatedAt: now,
-              history: [{ id: makeHistoryId(), time: now, actor: persona, note }, ...inc.history],
-            }
-          : inc
-      )
+    const target = incidents.find((i) => i.id === incidentId);
+    const nextHistory = [{ id: makeHistoryId(), time: now, actor: persona, note }, ...(target?.history ?? [])];
+
+    updateEccIncident(
+      incidentId,
+      (inc) => ({
+        ...inc,
+        callStatus,
+        updatedAt: now,
+        history: nextHistory,
+      }),
+      { callStatus, history: nextHistory }
     );
     setLastActionMessage(`${incidentId}: ${note}`);
   };
 
   const handleDeleteIncident = (incidentId: string) => {
-    setIncidents((prev) => prev.filter((inc) => inc.id !== incidentId));
+    deleteEccIncident(incidentId);
     const msg = `Deleted incident ${incidentId}.`;
     setLastActionMessage(msg);
     showToast(msg, 'info');
   };
 
+  const handleCreateSosAtLocation = useCallback(
+    (lat: number, lng: number, address: string) => {
+      try {
+        const now = new Date().toISOString();
+        const nearest = findNearestRescueUnit(lat, lng, responders);
+        const id = `SOS-${Date.now().toString().slice(-4)}`;
+        const newIncident: EccIncident = {
+          id,
+          title: `Field SOS — ${address}`,
+          description: `Live SOS pin logged directly from map coordinates (${lat.toFixed(4)}, ${lng.toFixed(
+            4
+          )}).${
+            nearest
+              ? ` Auto-assigned nearest rescue team: ${nearest.unit.name} (${nearest.km.toFixed(1)} km away).`
+              : ''
+          }`,
+          mode: 'normal',
+          category: 'Rescue Request',
+          isEmergency: true,
+          severity: 'high',
+          status: 'dispatched',
+          callStatus: 'Active Call',
+          aiActive: true,
+          locationName: address,
+          latitude: lat,
+          longitude: lng,
+          createdAt: now,
+          updatedAt: now,
+          callerName: 'Live GPS Caller',
+          assignedResponderId: nearest?.unit.id,
+          callNotes: '',
+          isSimulated: true,
+          history: [
+            {
+              id: makeHistoryId(),
+              time: now,
+              actor: persona,
+              note: `Logged SOS at ${address} (${lat.toFixed(4)}, ${lng.toFixed(4)}).`,
+            },
+            ...(nearest
+              ? [
+                  {
+                    id: makeHistoryId(),
+                    time: now,
+                    actor: 'Auto-Dispatch',
+                    note: `Nearest team assigned: ${nearest.unit.name} (${nearest.km.toFixed(
+                      1
+                    )} km · ETA ${nearest.etaMin} min).`,
+                  },
+                ]
+              : []),
+          ],
+        };
+
+        addEccIncident(newIncident);
+        setSelectedId(newIncident.id);
+        setLayers((prev) => (prev.routeLines ? prev : { ...prev, routeLines: true }));
+        const msg = nearest
+          ? `Logged ${id} at ${address} · Nearest team: ${nearest.unit.name} (${nearest.km.toFixed(1)} km).`
+          : `Logged ${id} at ${address}.`;
+        setLastActionMessage(msg);
+        showToast(msg, 'success');
+      } catch (err) {
+        console.error('[CommandCenter] Failed to log SOS from map pin:', err);
+        showToast('Could not log SOS at this pin. Please retry or use the Report SOS page.', 'error');
+      }
+    },
+    [addEccIncident, persona, responders, showToast]
+  );
+
+  // Overlay editing handlers
+  const handleAddZone = (zone: EccDisasterZone) => {
+    setDisasterZones((prev) => [zone, ...prev]);
+    setLayers((prev) => (prev.disasterZones ? prev : { ...prev, disasterZones: true }));
+    showToast(`Saved disaster zone "${zone.name}".`, 'success');
+    setLastActionMessage(`Added disaster zone: ${zone.name}`);
+  };
+
+  const handleUpdateZoneName = (id: string, name: string) => {
+    setDisasterZones((prev) => prev.map((z) => (z.id === id ? { ...z, name } : z)));
+    showToast('Disaster zone renamed.', 'success');
+  };
+
+  const handleDeleteZone = (id: string) => {
+    setDisasterZones((prev) => prev.filter((z) => z.id !== id));
+    showToast('Disaster zone removed.', 'info');
+  };
+
+  const handleAddRoad = (road: EccBlockedRoad) => {
+    setBlockedRoads((prev) => [road, ...prev]);
+    setLayers((prev) => (prev.blockedRoads ? prev : { ...prev, blockedRoads: true }));
+    showToast(`Saved blocked road "${road.name}".`, 'success');
+    setLastActionMessage(`Added blocked road: ${road.name}`);
+  };
+
+  const handleUpdateRoadName = (id: string, name: string) => {
+    setBlockedRoads((prev) => prev.map((r) => (r.id === id ? { ...r, name } : r)));
+    showToast('Blocked road renamed.', 'success');
+  };
+
+  const handleDeleteRoad = (id: string) => {
+    setBlockedRoads((prev) => prev.filter((r) => r.id !== id));
+    showToast('Blocked road removed.', 'info');
+  };
+
+  const handleResetOverlays = () => {
+    setDisasterZones(DISASTER_ZONES);
+    setBlockedRoads(BLOCKED_ROADS);
+    setResponders(DEMO_RESPONDERS);
+    setSimulatingMovement(false);
+    showToast('Restored default Kolkata zones, roads, and unit positions.', 'info');
+  };
+
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#050B16] text-[#E8EEF7]">
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#080c12] text-[#E8EEF7]">
       {/* TOP HEADER */}
       <Header
         persona={persona}
@@ -373,26 +647,44 @@ export const CommandCenterPage: React.FC = () => {
         operatorsRequired={kpis.operatorsRequired}
         assignedCount={kpis.assignedCount}
         onRefresh={handleRefresh}
+        supabaseConnected={supabaseConnected}
+        autoRefreshEnabled={autoRefreshEnabled}
       />
 
-      {/* SIMULATION TOOLBAR */}
+      {/* OPERATIONS CONTROLS TOOLBAR */}
       <SimulationToolbar
         activeMode={activeMode}
         replaceExisting={replaceExisting}
         onReplaceExistingChange={setReplaceExisting}
+        simulatingMovement={simulatingMovement}
+        onToggleSimMovement={() => {
+          setSimulatingMovement((v) => {
+            const next = !v;
+            setLastActionMessage(
+              next
+                ? 'Simulating live responder movement along active routes.'
+                : 'Responder movement simulation paused.'
+            );
+            return next;
+          });
+        }}
+        autoRefreshEnabled={autoRefreshEnabled}
+        onToggleAutoRefresh={() => setAutoRefreshEnabled(!autoRefreshEnabled)}
         onSimulateDisaster={handleSimulateDisaster}
         onSimulateWorldCup={handleSimulateWorldCup}
         onClearAll={handleClearAll}
         onRefresh={handleRefresh}
         onResetView={handleResetView}
         lastActionMessage={lastActionMessage}
+        dateDisplay={dateDisplay}
+        onDateDisplayChange={setDateDisplay}
       />
 
       {/* MOBILE / TABLET PANE SWITCHER */}
       <div
         role="tablist"
         aria-label="Workspace pane switcher"
-        className="grid shrink-0 grid-cols-3 border-b border-[#1D2B40] bg-[#0B1423] lg:hidden"
+        className="grid shrink-0 grid-cols-3 border-b border-[#1e293b] bg-[#0f1722] lg:hidden"
       >
         {(
           [
@@ -433,6 +725,7 @@ export const CommandCenterPage: React.FC = () => {
             incidents={filteredIncidents}
             operators={DEMO_OPERATORS}
             selectedId={selectedId}
+            dateDisplay={dateDisplay}
             onSelect={handleSelectIncident}
             searchQuery={searchQuery}
             onSearchChange={setSearchQuery}
@@ -447,21 +740,38 @@ export const CommandCenterPage: React.FC = () => {
           />
         </div>
 
-        {/* CENTER: LIVE KOLKATA DISASTER MAP (~59%) */}
+        {/* CENTER: UNIVERSAL LIVE RESCUE MAP (~59%) */}
         <div
-          className={`isolate relative h-full min-h-0 min-w-0 flex-1 overflow-hidden lg:block ${
+          className={`isolate relative h-full min-h-[420px] min-w-0 flex-1 overflow-hidden lg:block ${
             mobilePane === 'map' ? 'block' : 'hidden'
           }`}
         >
-          <DisasterMap
-            incidents={filteredIncidents}
-            responders={DEMO_RESPONDERS}
-            selectedId={selectedId}
-            onSelectIncident={handleSelectIncident}
-            layers={layers}
-            onToggleLayer={handleToggleLayer}
-            resetTrigger={resetTrigger}
-          />
+          <ErrorBoundary
+            compact
+            fallbackTitle="Map view encountered an error"
+            fallbackDescription="The live rescue map failed to render. Your incident queue and saved dispatch contacts are unaffected."
+          >
+            <DisasterMap
+              incidents={filteredIncidents}
+              responders={responders}
+              disasterZones={disasterZones}
+              blockedRoads={blockedRoads}
+              onAddZone={handleAddZone}
+              onUpdateZoneName={handleUpdateZoneName}
+              onDeleteZone={handleDeleteZone}
+              onAddRoad={handleAddRoad}
+              onUpdateRoadName={handleUpdateRoadName}
+              onDeleteRoad={handleDeleteRoad}
+              onResetOverlays={handleResetOverlays}
+              selectedId={selectedId}
+              onSelectIncident={handleSelectIncident}
+              layers={layers}
+              onToggleLayer={handleToggleLayer}
+              resetTrigger={resetTrigger}
+              onCreateSosAtLocation={handleCreateSosAtLocation}
+              onRouteInfoChange={setActiveRouteInfo}
+            />
+          </ErrorBoundary>
         </div>
 
         {/* RIGHT: INCIDENT INTELLIGENCE (21%) */}
@@ -473,7 +783,11 @@ export const CommandCenterPage: React.FC = () => {
           <IncidentDetails
             incident={selectedIncident}
             operators={DEMO_OPERATORS}
+            responders={responders}
+            dateDisplay={dateDisplay}
+            activeRouteInfo={activeRouteInfo}
             onAssignOperator={handleAssignOperator}
+            onDispatchResponder={handleDispatchResponder}
             onStatusChange={handleStatusChange}
             onSaveNotes={handleSaveNotes}
             onCallStateChange={handleCallStateChange}

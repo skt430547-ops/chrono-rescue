@@ -1,4 +1,11 @@
 import React from 'react';
+import { Clock } from 'lucide-react';
+import {
+  DEFAULT_DATE_DISPLAY,
+  DateDisplayConfig,
+  formatEccDisplayDate,
+  getDateDisplayClassName,
+} from '../../ecc/dateDisplay';
 import { EccIncident, EccOperator } from '../../ecc/types';
 import { ModeBadge, SEVERITY_COLORS, SeverityBadge, STATUS_LABELS } from './StatusBadge';
 
@@ -7,16 +14,8 @@ interface IncidentCardProps {
   operator?: EccOperator;
   isSelected: boolean;
   riskScore: number;
+  dateDisplay?: DateDisplayConfig;
   onSelect: () => void;
-}
-
-function formatShortTime(iso: string): string {
-  return new Date(iso).toLocaleString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
 }
 
 export const IncidentCard: React.FC<IncidentCardProps> = ({
@@ -24,10 +23,13 @@ export const IncidentCard: React.FC<IncidentCardProps> = ({
   operator,
   isSelected,
   riskScore,
+  dateDisplay = DEFAULT_DATE_DISPLAY,
   onSelect,
 }) => {
   const sev = SEVERITY_COLORS[incident.severity];
   const isCritical = incident.severity === 'critical' && incident.status !== 'resolved';
+  const formattedTime = formatEccDisplayDate(incident.createdAt, dateDisplay);
+  const timeClass = getDateDisplayClassName(dateDisplay.style);
 
   return (
     <button
@@ -38,7 +40,7 @@ export const IncidentCard: React.FC<IncidentCardProps> = ({
           ? 'border-[#16C7F4] bg-[#112138]'
           : isCritical
           ? 'border-[#FF4545]/55 bg-[#121220] hover:bg-[#171728]'
-          : 'border-[#1D2B40] bg-[#0B1423] hover:border-[#2C405F] hover:bg-[#101C30]'
+          : 'border-[#1e293b] bg-[#0f1722] hover:border-[#334155] hover:bg-[#131e2d]'
       }`}
     >
       <div className="flex items-center justify-between gap-1">
@@ -57,10 +59,10 @@ export const IncidentCard: React.FC<IncidentCardProps> = ({
       </p>
 
       <div className="mt-2 flex flex-wrap items-center gap-1">
-        <span className="rounded border border-white/10 bg-[#111D30] px-1.5 py-0.5 text-[9px] font-medium text-[#E8EEF7]">
+        <span className="rounded border border-white/10 bg-[#152032] px-1.5 py-0.5 text-[9px] font-medium text-[#E8EEF7]">
           {incident.callStatus}
         </span>
-        <span className="rounded border border-white/10 bg-[#070F1D] px-1.5 py-0.5 text-[9px] text-[#8292A8]">
+        <span className="rounded border border-white/10 bg-[#080c12] px-1.5 py-0.5 text-[9px] text-[#8292A8]">
           {STATUS_LABELS[incident.status]}
         </span>
         <span className="rounded border border-[#16C7F4]/30 bg-[#16C7F4]/10 px-1.5 py-0.5 font-mono text-[9px] tabular-nums text-[#58DAF9]">
@@ -75,8 +77,12 @@ export const IncidentCard: React.FC<IncidentCardProps> = ({
 
       <div className="mt-2 flex items-center justify-between gap-2 border-t border-white/5 pt-1.5 text-[10px] text-[#8292A8]">
         <span className="truncate">{incident.locationName}</span>
-        <span className="shrink-0 font-mono text-[9px] tabular-nums">
-          {formatShortTime(incident.createdAt)}
+        <span
+          title={`Original timestamp: ${incident.createdAt}`}
+          className={`inline-flex shrink-0 items-center gap-1 ${timeClass}`}
+        >
+          {dateDisplay.showIcon && <Clock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />}
+          <span>{formattedTime}</span>
         </span>
       </div>
 
