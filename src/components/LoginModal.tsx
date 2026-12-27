@@ -16,6 +16,7 @@ import {
 import {
   AuthSession,
   continueInDemoMode,
+  DEMO_OPERATOR_ACCOUNT,
   formatPhoneHint,
   getSupabaseAuthConfigStatus,
   sendPhoneOtp,
@@ -51,7 +52,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const [loadingEmail, setLoadingEmail] = useState(false);
 
   // Phone/OTP state
-  const [phone, setPhone] = useState('+91 6294498758');
+  const [phone, setPhone] = useState('');
   const [otpDigits, setOtpDigits] = useState<string[]>(Array(OTP_LENGTH).fill(''));
   const [devOtp, setDevOtp] = useState<string | null>(null);
   const [copiedOtp, setCopiedOtp] = useState(false);
@@ -365,11 +366,13 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           <span>
             {authStatus.configured
               ? 'Supabase Auth Connected'
-              : 'Demo / Local Mode Active · No Backend Required'}
+              : authStatus.demoAllowed
+              ? 'Demo / Local Mode · Zero Credentials Required'
+              : 'Supabase Auth Required'}
           </span>
         </div>
 
-        {/* Inline Config Warning Banner (never crashes/blanks app) */}
+        {/* Inline Config Warning Banner (only shown when explicit Supabase mode is misconfigured) */}
         {authStatus.warning && (
           <div
             role="status"
@@ -559,7 +562,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                         setPhone(e.target.value);
                         setError(null);
                       }}
-                      placeholder="+91 6294498758"
+                      placeholder="+91 XXXXXXXXXX"
                       className="h-[44px] w-full rounded-[12px] border border-white/12 bg-white/[0.05] pr-3 pl-10 font-mono text-[14px] text-white placeholder:text-white/30 focus:border-white/40 focus:outline-none"
                     />
                   </div>
@@ -637,17 +640,30 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           </form>
         )}
 
-        {/* Always-available Safe Guest / Demo Fallback */}
-        <div className="mt-5 border-t border-white/10 pt-4">
-          <button
-            type="button"
-            onClick={handleContinueDemo}
-            className="flex h-[42px] w-full items-center justify-center gap-2 rounded-full border border-[#20D6A0]/45 bg-[#20D6A0]/12 px-4 text-[13px] font-medium text-[#20D6A0] transition-colors hover:bg-[#20D6A0]/22"
-          >
-            <UserCheck className="h-4 w-4" aria-hidden="true" />
-            <span>Continue in Demo / Local Mode</span>
-          </button>
-        </div>
+        {/* Demo Operator Account Quick Access (hidden when production enforces Supabase auth) */}
+        {authStatus.demoAllowed && (
+          <div className="mt-5 border-t border-white/10 pt-4">
+            <div className="mb-2.5 flex items-center justify-between gap-2 rounded-[12px] border border-white/10 bg-white/[0.04] px-3 py-2 text-[11px]">
+              <div className="min-w-0">
+                <p className="truncate font-medium text-white">{DEMO_OPERATOR_ACCOUNT.name}</p>
+                <p className="truncate font-mono text-[10px] text-white/55">
+                  {DEMO_OPERATOR_ACCOUNT.email}
+                </p>
+              </div>
+              <span className="shrink-0 rounded-full border border-[#20D6A0]/35 bg-[#20D6A0]/12 px-2 py-0.5 font-mono text-[9px] font-semibold text-[#20D6A0]">
+                {DEMO_OPERATOR_ACCOUNT.role.toUpperCase()}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleContinueDemo}
+              className="flex h-[42px] w-full items-center justify-center gap-2 rounded-full border border-[#20D6A0]/45 bg-[#20D6A0]/12 px-4 text-[13px] font-medium text-[#20D6A0] transition-colors hover:bg-[#20D6A0]/22"
+            >
+              <UserCheck className="h-4 w-4" aria-hidden="true" />
+              <span>Enter as Demo Operator</span>
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

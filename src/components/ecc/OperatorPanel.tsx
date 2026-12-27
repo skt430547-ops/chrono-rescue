@@ -81,6 +81,7 @@ export const OperatorPanel: React.FC<OperatorPanelProps> = ({
   const primaryOp = operators.find((o) => o.isPrimaryContact) ?? operators[0];
 
   const handleCopy = async () => {
+    if (!PRIMARY_RESCUE_CONTACT.phone) return;
     const ok = await copyToClipboard(PRIMARY_RESCUE_CONTACT.phone);
     if (ok) {
       setCopied(true);
@@ -110,25 +111,37 @@ export const OperatorPanel: React.FC<OperatorPanelProps> = ({
         </div>
         <div className="mt-1.5 flex items-baseline justify-between gap-2">
           <p className="text-xs font-semibold text-[#E8EEF7]">{PRIMARY_RESCUE_CONTACT.name}</p>
-          <a
-            href={PRIMARY_RESCUE_CONTACT.telHref}
-            className="font-mono text-[11px] font-medium text-[#58DAF9] hover:underline"
-          >
-            {PRIMARY_RESCUE_CONTACT.displayPhone}
-          </a>
+          {PRIMARY_RESCUE_CONTACT.telHref ? (
+            <a
+              href={PRIMARY_RESCUE_CONTACT.telHref}
+              className="font-mono text-[11px] font-medium text-[#58DAF9] hover:underline"
+            >
+              {PRIMARY_RESCUE_CONTACT.displayPhone}
+            </a>
+          ) : (
+            <span className="font-mono text-[11px] text-[#8292A8]">Not set</span>
+          )}
         </div>
         <div className="mt-2 grid grid-cols-3 gap-1.5">
-          <a
-            href={PRIMARY_RESCUE_CONTACT.telHref}
-            className="inline-flex h-[28px] items-center justify-center gap-1 rounded border border-[#20D6A0]/45 bg-[#20D6A0]/15 text-[10px] font-semibold text-[#20D6A0] transition-colors hover:bg-[#20D6A0]/25"
-          >
-            <Phone className="h-3 w-3" aria-hidden="true" />
-            <span>Call</span>
-          </a>
+          {PRIMARY_RESCUE_CONTACT.telHref ? (
+            <a
+              href={PRIMARY_RESCUE_CONTACT.telHref}
+              className="inline-flex h-[28px] items-center justify-center gap-1 rounded border border-[#20D6A0]/45 bg-[#20D6A0]/15 text-[10px] font-semibold text-[#20D6A0] transition-colors hover:bg-[#20D6A0]/25"
+            >
+              <Phone className="h-3 w-3" aria-hidden="true" />
+              <span>Call</span>
+            </a>
+          ) : (
+            <span className="inline-flex h-[28px] cursor-not-allowed items-center justify-center gap-1 rounded border border-[#1D2B40] bg-[#0B1423] text-[10px] font-medium text-[#5C6E87]">
+              <Phone className="h-3 w-3" aria-hidden="true" />
+              <span>No No.</span>
+            </span>
+          )}
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex h-[28px] items-center justify-center gap-1 rounded border border-[#1D2B40] bg-[#0B1423] text-[10px] font-medium text-[#E8EEF7] transition-colors hover:bg-[#111D30]"
+            disabled={!PRIMARY_RESCUE_CONTACT.phone}
+            className="inline-flex h-[28px] items-center justify-center gap-1 rounded border border-[#1D2B40] bg-[#0B1423] text-[10px] font-medium text-[#E8EEF7] transition-colors hover:bg-[#111D30] disabled:cursor-not-allowed disabled:opacity-50"
           >
             {copied ? (
               <>

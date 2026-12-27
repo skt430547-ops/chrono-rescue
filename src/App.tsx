@@ -9,6 +9,7 @@ import { IncidentsPage } from './pages/IncidentsPage';
 import { ResourcesPage } from './pages/ResourcesPage';
 import { AiIntelligencePage } from './pages/AiIntelligencePage';
 import { SettingsPage } from './pages/SettingsPage';
+import { SosInboxPage } from './pages/SosInboxPage';
 
 import { ErrorBoundary } from './components/ErrorBoundary';
 
@@ -28,6 +29,8 @@ export default function App() {
               <Route path="/map" element={<CommandCenterPage />} />
               <Route element={<AppLayout />}>
                 <Route path="/report-sos" element={<ReportSosPage />} />
+                <Route path="/sos-inbox" element={<SosInboxPage />} />
+                <Route path="/notifications" element={<Navigate to="/sos-inbox" replace />} />
                 <Route path="/incidents" element={<IncidentsPage />} />
                 <Route path="/resources" element={<ResourcesPage />} />
                 <Route path="/ai-intelligence" element={<AiIntelligencePage />} />

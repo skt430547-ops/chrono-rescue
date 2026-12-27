@@ -91,7 +91,7 @@ const DEFAULT_RESCUE_CONTACT: RescueContactEntry = {
   id: 'rc-primary',
   name: PRIMARY_RESCUE_CONTACT.name,
   role: PRIMARY_RESCUE_CONTACT.role || 'Primary Rescue Contact',
-  phone: formatDisplayPhone(PRIMARY_RESCUE_CONTACT.displayPhone || '6294498758'),
+  phone: formatDisplayPhone(PRIMARY_RESCUE_CONTACT.phone ? PRIMARY_RESCUE_CONTACT.displayPhone : ''),
   isCustom: false,
 };
 
@@ -111,7 +111,7 @@ export const IncidentDetails: React.FC<IncidentDetailsProps> = ({
   const [activeTab, setActiveTab] = useState<DetailTab>('triage');
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  // Saved rescue contacts (SK Tamim default + custom user-added numbers persisted in localStorage)
+  // Saved rescue contacts (configured default + custom user-added numbers persisted in localStorage)
   const [customContacts, setCustomContacts] = useState<RescueContactEntry[]>(() =>
     loadCustomRescueContacts()
   );
@@ -322,7 +322,7 @@ export const IncidentDetails: React.FC<IncidentDetailsProps> = ({
                   type="text"
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
-                  placeholder="e.g. SK Tamim"
+                  placeholder="e.g. Field Coordinator"
                   className="h-8 w-full rounded border border-[#1e293b] bg-[#080c12] px-2.5 text-xs text-[#E8EEF7] placeholder:text-[#5C6E87] focus:border-[#16C7F4] focus:outline-none"
                 />
               </div>
@@ -335,7 +335,7 @@ export const IncidentDetails: React.FC<IncidentDetailsProps> = ({
                   type="tel"
                   value={newPhone}
                   onChange={(e) => setNewPhone(e.target.value)}
-                  placeholder="e.g. +91 6294498758"
+                  placeholder="e.g. +91 XXXXXXXXXX"
                   className="h-8 w-full rounded border border-[#1e293b] bg-[#080c12] px-2.5 font-mono text-xs text-[#E8EEF7] placeholder:text-[#5C6E87] focus:border-[#16C7F4] focus:outline-none"
                 />
               </div>
@@ -507,7 +507,7 @@ export const IncidentDetails: React.FC<IncidentDetailsProps> = ({
                 {nearestMatch?.unit.region || nearestMatch?.unit.locationName || activeContact.role}
               </p>
               <p className="mt-0.5 truncate font-mono text-[10px] tabular-nums text-[#CBD5E1]">
-                {nearestPhone}
+                {nearestPhone || 'Not set'}
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">

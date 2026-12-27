@@ -36,16 +36,16 @@ function appendApiKey(baseUrl: string, apiKey: string): string {
   return `${baseUrl}${sep}api_key=${encodeURIComponent(apiKey)}`;
 }
 
-const contactName = cleanEnvValue(import.meta.env.VITE_RESCUE_CONTACT_NAME) || 'SK Tamim';
-const rawPhone = cleanEnvValue(import.meta.env.VITE_RESCUE_CONTACT_PHONE) || '6294498758';
-const sanitizedDigits = rawPhone.replace(/[^\d+]/g, '') || '6294498758';
+const contactName = cleanEnvValue(import.meta.env.VITE_RESCUE_CONTACT_NAME) || 'Dispatch Coordinator';
+const rawPhone = cleanEnvValue(import.meta.env.VITE_RESCUE_CONTACT_PHONE);
+const sanitizedDigits = rawPhone.replace(/[^\d+]/g, '');
 
 export const PRIMARY_RESCUE_CONTACT: RescueContactConfig = {
   name: contactName,
   role: 'Primary Rescue Contact',
   phone: sanitizedDigits,
-  displayPhone: rawPhone,
-  telHref: `tel:${sanitizedDigits}`,
+  displayPhone: rawPhone || 'Not set',
+  telHref: sanitizedDigits ? `tel:${sanitizedDigits}` : '',
 };
 
 const envOsmUrl = cleanEnvValue(import.meta.env.VITE_OSM_TILE_URL);
@@ -68,8 +68,15 @@ const derivedDarkBase = rawCartoBase.includes('/light_all/')
   ? envCartoUrl
   : DEFAULT_CARTO_DARK_TILE_URL;
 
-const lightTileUrl = validCartoKey ? appendApiKey(derivedLightBase, validCartoKey) : derivedLightBase;
-const darkTileUrl = validCartoKey ? appendApiKey(derivedDarkBase, validCartoKey) : derivedDarkBase;
+const isPublicCartoBasemap = (url: string) => url.includes('basemaps.cartocdn.com');
+const shouldAppendCartoKey = Boolean(validCartoKey) && !isPublicCartoBasemap(derivedLightBase);
+
+const lightTileUrl = shouldAppendCartoKey
+  ? appendApiKey(derivedLightBase, validCartoKey)
+  : derivedLightBase;
+const darkTileUrl = shouldAppendCartoKey
+  ? appendApiKey(derivedDarkBase, validCartoKey)
+  : derivedDarkBase;
 
 const requestedStyle = cleanEnvValue(import.meta.env.VITE_MAP_DEFAULT_STYLE).toLowerCase();
 const defaultStyle: 'light' | 'dark' = requestedStyle === 'dark' ? 'dark' : 'light';
@@ -83,44 +90,38 @@ export interface TileLayerConfig {
 }
 
 export const MAP_CONFIG = {
-  // Initial landing center only — NO maxBounds or regional restrictions (works worldwide)
+  // Neutral worldwide default view (no fixed city lock or maxBounds)
+  worldCenter: [20, 0] as [number, number],
+  worldZoom: 2,
+  // Kept only for legacy compatibility where existing preset data is referenced
   kolkataCenter: [22.5726, 88.3639] as [number, number],
   defaultZoom: 12,
   defaultStyle,
   osmTileUrl,
-  lightTileUrl,
-  darkTileUrl,
-  hasCartoApiKey: Boolean(validCartoKey),
+  lightTileUrl: osmTileUrl,
+  darkTileUrl: osmTileUrl,
+  hasCartoApiKey: false,
   hasCustomCartoUrl: isValidHttpUrlTemplate(envCartoUrl),
   hasCustomOsmUrl: isValidHttpUrlTemplate(envOsmUrl),
-  /** Primary tile config: defaults to CARTO light_all (or dark_all when toggled). */
+  /** Primary global tile config: verified zero-key OpenStreetMap tiles (styled Light or Dark). */
   getTileLayerConfig(useDark: boolean): TileLayerConfig {
-    if (useDark) {
-      return {
-        url: darkTileUrl,
-        attribution:
-          '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
-        maxZoom: 19,
-        providerLabel: validCartoKey ? 'CARTO Dark (API Key)' : 'CARTO Dark (Zero-Key)',
-        isLight: false,
-      };
-    }
-    return {
-      url: lightTileUrl,
-      attribution:
-        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
-      maxZoom: 19,
-      providerLabel: validCartoKey ? 'CARTO Light (API Key)' : 'CARTO Light (Zero-Key)',
-      isLight: true,
-    };
-  },
-  /** Automatic fallback tile config using standard OpenStreetMap tiles. */
-  getOsmFallbackConfig(): TileLayerConfig {
     return {
       url: osmTileUrl,
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors',
       maxZoom: 19,
-      providerLabel: 'OpenStreetMap Standard Fallback',
+      providerLabel: useDark ? 'OpenStreetMap Dark (Global)' : 'OpenStreetMap Light (Global)',
+      isLight: !useDark,
+    };
+  },
+  /** Automatic fallback tile config using OpenStreetMap standard global tiles. */
+  getOsmFallbackConfig(): TileLayerConfig {
+    return {
+      url: DEFAULT_OSM_TILE_URL,
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors',
+      maxZoom: 19,
+      providerLabel: 'OpenStreetMap Global',
       isLight: true,
     };
   },

@@ -32,6 +32,7 @@ export const AiIntelligencePage: React.FC = () => {
   const [geminiResult, setGeminiResult] = useState<EccTriageResult | null>(null);
   const [geminiLoading, setGeminiLoading] = useState(false);
   const [geminiNote, setGeminiNote] = useState<string | null>(null);
+  const [geminiError, setGeminiError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!presetId) return;
@@ -47,12 +48,14 @@ export const AiIntelligencePage: React.FC = () => {
     );
     setGeminiResult(null);
     setGeminiNote(null);
+    setGeminiError(null);
   }, [presetId, incidents]);
 
   const loadIncident = (id: string) => {
     setSelectedIncidentId(id);
     setGeminiResult(null);
     setGeminiNote(null);
+    setGeminiError(null);
     if (!id) return;
     const found = incidents.find((i) => i.id === id);
     if (!found) return;
@@ -84,6 +87,7 @@ export const AiIntelligencePage: React.FC = () => {
     if (!title.trim() || !description.trim()) return;
     setGeminiLoading(true);
     setGeminiNote(null);
+    setGeminiError(null);
     const latNum = Number(latitude);
     const lngNum = Number(longitude);
     const res = await requestSmartTriage({
@@ -106,9 +110,14 @@ export const AiIntelligencePage: React.FC = () => {
       history: [],
       isSimulated: true,
     });
-    setGeminiResult(res.result);
-    if (res.fallbackReason) {
-      setGeminiNote(res.fallbackReason);
+    if (res.error) {
+      setGeminiResult(null);
+      setGeminiError(res.error);
+    } else {
+      setGeminiResult(res.result);
+      if (res.fallbackReason) {
+        setGeminiNote(res.fallbackReason);
+      }
     }
     setGeminiLoading(false);
   };
@@ -122,6 +131,7 @@ export const AiIntelligencePage: React.FC = () => {
     setResult(null);
     setGeminiResult(null);
     setGeminiNote(null);
+    setGeminiError(null);
   };
 
   return (
@@ -149,29 +159,35 @@ export const AiIntelligencePage: React.FC = () => {
           </button>
         </div>
 
-        {(geminiResult || geminiNote) && (
+        {(geminiResult || geminiNote || geminiError) && (
           <div
+            role={geminiError ? 'alert' : undefined}
             className={`mt-4 rounded-lg border p-3.5 text-xs ${
-              geminiResult?.source === 'gemini'
+              geminiError
+                ? 'border-[#FF5C6C]/45 bg-[#FF5C6C]/10 text-[#FF9BA5]'
+                : geminiResult?.source === 'gemini'
                 ? 'border-[#20D6A0]/40 bg-[#20D6A0]/10 text-[#E8EEF7]'
                 : 'border-[#F5CE55]/40 bg-[#2B2412]/70 text-[#F7DA78]'
             }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] font-semibold">
               <span>
-                {geminiResult?.source === 'gemini'
+                {geminiError
+                  ? 'GEMINI TRIAGE ERROR'
+                  : geminiResult?.source === 'gemini'
                   ? `GEMINI LIVE TRIAGE (${geminiResult.model ?? 'gemini-helium'})`
                   : 'LOCAL RULE FALLBACK'}
               </span>
-              {geminiResult && (
+              {geminiResult && !geminiError && (
                 <span>
                   {geminiResult.severity.toUpperCase()} · {geminiResult.riskScore}/100 ·{' '}
                   {geminiResult.priorityLevel}
                 </span>
               )}
             </div>
-            {geminiNote && <p className="mt-1.5 text-[11px]">{geminiNote}</p>}
-            {geminiResult && (
+            {geminiError && <p className="mt-1.5 text-[11px]">{geminiError}</p>}
+            {!geminiError && geminiNote && <p className="mt-1.5 text-[11px]">{geminiNote}</p>}
+            {geminiResult && !geminiError && (
               <>
                 <p className="mt-1.5 text-[#E8EEF7]">{geminiResult.recommendedAction}</p>
                 <p className="mt-1 text-[11px] text-[#CBD5E1]">{geminiResult.explanation}</p>

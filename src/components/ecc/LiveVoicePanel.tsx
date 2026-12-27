@@ -58,6 +58,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   };
 
   const handleCopyRescuePhone = async () => {
+    if (!PRIMARY_RESCUE_CONTACT.phone) return;
     const ok = await copyToClipboard(PRIMARY_RESCUE_CONTACT.phone);
     if (ok) {
       setCopied(true);
@@ -86,23 +87,25 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
               {PRIMARY_RESCUE_CONTACT.displayPhone}
             </p>
           </div>
-          <div className="flex gap-1.5">
-            <a
-              href={PRIMARY_RESCUE_CONTACT.telHref}
-              className="inline-flex h-[28px] items-center gap-1 rounded border border-[#20D6A0]/45 bg-[#20D6A0]/15 px-2 text-[10px] font-semibold text-[#20D6A0] hover:bg-[#20D6A0]/25"
-            >
-              <Phone className="h-3 w-3" aria-hidden="true" />
-              <span>Dial</span>
-            </a>
-            <button
-              type="button"
-              onClick={handleCopyRescuePhone}
-              aria-label="Copy rescue team phone number"
-              className="inline-flex h-[28px] items-center gap-1 rounded border border-[#1D2B40] bg-[#0B1423] px-2 text-[10px] text-[#E8EEF7] hover:bg-[#111D30]"
-            >
-              {copied ? <Check className="h-3 w-3 text-[#20D6A0]" /> : <Copy className="h-3 w-3" />}
-            </button>
-          </div>
+          {PRIMARY_RESCUE_CONTACT.telHref && (
+            <div className="flex gap-1.5">
+              <a
+                href={PRIMARY_RESCUE_CONTACT.telHref}
+                className="inline-flex h-[28px] items-center gap-1 rounded border border-[#20D6A0]/45 bg-[#20D6A0]/15 px-2 text-[10px] font-semibold text-[#20D6A0] hover:bg-[#20D6A0]/25"
+              >
+                <Phone className="h-3 w-3" aria-hidden="true" />
+                <span>Dial</span>
+              </a>
+              <button
+                type="button"
+                onClick={handleCopyRescuePhone}
+                aria-label="Copy rescue team phone number"
+                className="inline-flex h-[28px] items-center gap-1 rounded border border-[#1D2B40] bg-[#0B1423] px-2 text-[10px] text-[#E8EEF7] hover:bg-[#111D30]"
+              >
+                {copied ? <Check className="h-3 w-3 text-[#20D6A0]" /> : <Copy className="h-3 w-3" />}
+              </button>
+            </div>
+          )}
         </div>
       </div>
 

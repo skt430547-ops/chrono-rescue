@@ -21,6 +21,12 @@ export const KOLKATA_ZONES = [
 
 export function inferKolkataZone(locationName: string, lat: number, lng: number): string {
   const text = locationName.toLowerCase();
+  if (text.includes('kharagpur') || text.includes('iit kgp') || text.includes('hijli') || text.includes('malancha') || text.includes('inda')) {
+    return 'Kharagpur / Paschim Medinipur';
+  }
+  if (text.includes('midnapore') || text.includes('medinipur')) {
+    return 'Paschim Medinipur';
+  }
   if (text.includes('howrah') || text.includes('strand')) return 'Howrah / Riverfront';
   if (text.includes('salt lake') || text.includes('sector v') || text.includes('stadium') || text.includes('bidhannagar')) {
     return 'Salt Lake / Bidhannagar';
@@ -31,13 +37,21 @@ export function inferKolkataZone(locationName: string, lat: number, lng: number)
   if (text.includes('ballygunge') || text.includes('jadavpur') || text.includes('garia') || text.includes('south')) {
     return 'South Kolkata';
   }
-  if (lng >= 88.43) return 'New Town / East';
-  if (lng >= 88.395) return 'Salt Lake / Bidhannagar';
-  if (lat >= 22.6) return 'North Kolkata';
-  if (lat <= 22.52 && lng <= 88.33) return 'Behala / South West';
-  if (lat <= 22.535) return 'South Kolkata';
-  if (lng <= 88.348 && lat >= 22.575) return 'Howrah / Riverfront';
-  return 'Central Kolkata';
+  // Only apply Kolkata sector bounds when coordinates are actually inside Greater Kolkata
+  if (lat >= 22.42 && lat <= 22.72 && lng >= 88.24 && lng <= 88.52) {
+    if (lng >= 88.43) return 'New Town / East';
+    if (lng >= 88.395) return 'Salt Lake / Bidhannagar';
+    if (lat >= 22.6) return 'North Kolkata';
+    if (lat <= 22.52 && lng <= 88.33) return 'Behala / South West';
+    if (lat <= 22.535) return 'South Kolkata';
+    if (lng <= 88.348 && lat >= 22.575) return 'Howrah / Riverfront';
+    return 'Central Kolkata';
+  }
+  // Kharagpur urban area bounding box (Paschim Medinipur)
+  if (lat >= 22.25 && lat <= 22.42 && lng >= 87.22 && lng <= 87.42) {
+    return 'Kharagpur / Paschim Medinipur';
+  }
+  return locationName.split(',').slice(-2, -1)[0]?.trim() || 'Live GPS Location';
 }
 
 export function mapEccSeverityToLegacy(sev: EccSeverity): Severity {

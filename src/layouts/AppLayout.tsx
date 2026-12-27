@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   AlertTriangle,
+  Bell,
   Brain,
   LayoutDashboard,
   Map,
@@ -16,11 +17,13 @@ import {
 import { PRIMARY_RESCUE_CONTACT } from '../config/env';
 import { COORDINATOR_AVATAR_PATH } from '../data/demoData';
 import { useRescueStore } from '../hooks/useRescueStore';
+import { fetchSosAlertsSummary, SOS_ALERTS_UPDATED_EVENT } from '../services/sosNotificationsClient';
 
 const NAV_ITEMS = [
   { label: 'Dashboard', to: '/dashboard', icon: LayoutDashboard },
   { label: 'Live Disaster Map', to: '/map', icon: Map },
   { label: 'Report SOS', to: '/report-sos', icon: Radio },
+  { label: 'SOS Inbox', to: '/sos-inbox', icon: Bell },
   { label: 'Incidents', to: '/incidents', icon: AlertTriangle },
   { label: 'Resources', to: '/resources', icon: Package },
   { label: 'AI Intelligence', to: '/ai-intelligence', icon: Brain },
@@ -31,6 +34,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/dashboard': 'Admin Dashboard',
   '/map': 'Live Disaster Map',
   '/report-sos': 'Report SOS',
+  '/sos-inbox': 'Admin SOS Inbox',
   '/incidents': 'Incident Management',
   '/resources': 'Relief Resources',
   '/ai-intelligence': 'AI Intelligence',
@@ -42,6 +46,28 @@ export const AppLayout: React.FC = () => {
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const [unreadSosCount, setUnreadSosCount] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    const syncUnread = async () => {
+      try {
+        const res = await fetchSosAlertsSummary();
+        if (active) setUnreadSosCount(res.unreadCount);
+      } catch {
+        // Silently keep previous badge value when offline
+      }
+    };
+    void syncUnread();
+    const timer = window.setInterval(() => void syncUnread(), 20000);
+    const onUpdated = () => void syncUnread();
+    window.addEventListener(SOS_ALERTS_UPDATED_EVENT, onUpdated);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener(SOS_ALERTS_UPDATED_EVENT, onUpdated);
+    };
+  }, []);
 
   const pageTitle = ROUTE_TITLES[location.pathname] ?? 'Command Center';
   const activeCount = incidents.filter((i) => i.status !== 'resolved').length;
@@ -90,6 +116,11 @@ export const AppLayout: React.FC = () => {
                   />
                   <span>{label}</span>
                 </span>
+                {to === '/sos-inbox' && unreadSosCount > 0 && (
+                  <span className="rounded-full bg-red-500 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none tabular-nums text-white">
+                    {unreadSosCount}
+                  </span>
+                )}
                 {to === '/incidents' && activeCount > 0 && (
                   <span className="font-mono text-[10px] tabular-nums text-[#16C7F4]">
                     {activeCount}
@@ -102,23 +133,25 @@ export const AppLayout: React.FC = () => {
       </nav>
 
       <div className="border-t border-[#1D2B40] p-3">
-        <a
-          href={PRIMARY_RESCUE_CONTACT.telHref}
-          className="mb-3 flex items-center justify-between gap-2 rounded-md border border-[#20D6A0]/35 bg-[#081A1D] px-2.5 py-2 transition-colors hover:border-[#20D6A0]/65"
-        >
-          <div className="min-w-0">
-            <p className="font-mono text-[8px] font-semibold tracking-wider text-[#20D6A0]">
-              RESCUE HOTLINE
-            </p>
-            <p className="truncate text-xs font-semibold text-[#E8EEF7]">
-              {PRIMARY_RESCUE_CONTACT.name}
-            </p>
-            <p className="font-mono text-[10px] text-[#58DAF9]">
-              {PRIMARY_RESCUE_CONTACT.displayPhone}
-            </p>
-          </div>
-          <Phone className="h-4 w-4 shrink-0 text-[#20D6A0]" aria-hidden="true" />
-        </a>
+        {PRIMARY_RESCUE_CONTACT.telHref && (
+          <a
+            href={PRIMARY_RESCUE_CONTACT.telHref}
+            className="mb-3 flex items-center justify-between gap-2 rounded-md border border-[#20D6A0]/35 bg-[#081A1D] px-2.5 py-2 transition-colors hover:border-[#20D6A0]/65"
+          >
+            <div className="min-w-0">
+              <p className="font-mono text-[8px] font-semibold tracking-wider text-[#20D6A0]">
+                RESCUE HOTLINE
+              </p>
+              <p className="truncate text-xs font-semibold text-[#E8EEF7]">
+                {PRIMARY_RESCUE_CONTACT.name}
+              </p>
+              <p className="font-mono text-[10px] text-[#58DAF9]">
+                {PRIMARY_RESCUE_CONTACT.displayPhone}
+              </p>
+            </div>
+            <Phone className="h-4 w-4 shrink-0 text-[#20D6A0]" aria-hidden="true" />
+          </a>
+        )}
 
         <div className="flex items-center gap-3 px-1">
           {!avatarFailed ? (

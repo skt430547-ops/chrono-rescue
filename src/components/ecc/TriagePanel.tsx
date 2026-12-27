@@ -14,6 +14,7 @@ export const TriagePanel: React.FC<TriagePanelProps> = ({ incident }) => {
   const [geminiConfigured, setGeminiConfigured] = useState(false);
   const [running, setRunning] = useState(false);
   const [fallbackNote, setFallbackNote] = useState<string | null>(null);
+  const [geminiError, setGeminiError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -28,14 +29,20 @@ export const TriagePanel: React.FC<TriagePanelProps> = ({ incident }) => {
   useEffect(() => {
     setResult(runDemoAiTriage(incident));
     setFallbackNote(null);
+    setGeminiError(null);
   }, [incident]);
 
   const handleRunGemini = async () => {
     setRunning(true);
     setFallbackNote(null);
+    setGeminiError(null);
     const res = await requestSmartTriage(incident);
-    setResult(res.result);
-    if (res.fallbackReason) {
+    if (res.result) {
+      setResult(res.result);
+    }
+    if (res.error) {
+      setGeminiError(res.error);
+    } else if (res.fallbackReason) {
       setFallbackNote(res.fallbackReason);
     }
     setRunning(false);
@@ -49,7 +56,9 @@ export const TriagePanel: React.FC<TriagePanelProps> = ({ incident }) => {
       {/* AI Source Banner + On-Demand Server-Side Gemini Analysis */}
       <div
         className={`rounded-md border px-2.5 py-2 ${
-          isGemini
+          geminiError
+            ? 'border-[#FF5C6C]/45 bg-[#FF5C6C]/10'
+            : isGemini
             ? 'border-[#20D6A0]/40 bg-[#20D6A0]/10'
             : 'border-[#16C7F4]/30 bg-[#16C7F4]/8'
         }`}
@@ -57,11 +66,15 @@ export const TriagePanel: React.FC<TriagePanelProps> = ({ incident }) => {
         <div className="flex items-center justify-between gap-2">
           <span
             className={`inline-flex items-center gap-1.5 font-mono text-[9px] font-semibold tracking-wider ${
-              isGemini ? 'text-[#20D6A0]' : 'text-[#58DAF9]'
+              geminiError
+                ? 'text-[#FF8A96]'
+                : isGemini
+                ? 'text-[#20D6A0]'
+                : 'text-[#58DAF9]'
             }`}
           >
             <Sparkles className="h-3 w-3" aria-hidden="true" />
-            {isGemini ? 'GEMINI LIVE TRIAGE' : 'LOCAL RULE TRIAGE'}
+            {geminiError ? 'GEMINI ERROR' : isGemini ? 'GEMINI LIVE TRIAGE' : 'LOCAL RULE TRIAGE'}
           </span>
           <span className="font-mono text-[8px] text-[#8292A8]">
             {isGemini ? result.model ?? 'GEMINI-HELIUM' : geminiConfigured ? 'GEMINI READY' : 'FALLBACK'}
@@ -82,12 +95,17 @@ export const TriagePanel: React.FC<TriagePanelProps> = ({ incident }) => {
           ) : (
             <>
               <Sparkles className="h-3 w-3 text-[#16C7F4]" aria-hidden="true" />
-              <span>{isGemini ? 'Re-run Gemini Triage' : 'Run Server-Side Gemini Triage'}</span>
+              <span>{geminiError ? 'Retry Gemini Triage' : isGemini ? 'Re-run Gemini Triage' : 'Run Server-Side Gemini Triage'}</span>
             </>
           )}
         </button>
 
-        {fallbackNote && (
+        {geminiError && (
+          <p className="mt-1.5 text-[10px] leading-snug text-[#FF9BA5]" role="alert">
+            {geminiError}
+          </p>
+        )}
+        {!geminiError && fallbackNote && (
           <p className="mt-1.5 text-[10px] leading-snug text-[#F7DA78]">{fallbackNote}</p>
         )}
       </div>

@@ -1,9 +1,17 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronDown, Home, LogOut, Phone, RefreshCw } from 'lucide-react';
+import { Bell, ChevronDown, Home, LogIn, LogOut, Phone, RefreshCw } from 'lucide-react';
 import { PRIMARY_RESCUE_CONTACT } from '../../config/env';
 import { EccMode, EccPersona } from '../../ecc/types';
-import { AuthSession, loadAuthSession, signOutAuth } from '../../lib/auth';
+import { fetchSosAlertsSummary, SOS_ALERTS_UPDATED_EVENT } from '../../services/sosNotificationsClient';
+import {
+  AUTH_CHANGED_EVENT,
+  AuthSession,
+  loadAuthSession,
+  restoreDemoSessionFromServer,
+  signOutAuth,
+} from '../../lib/auth';
+import { LoginModal } from '../LoginModal';
 
 export type ModeFilterTab = 'all' | EccMode;
 
@@ -46,12 +54,49 @@ export const Header: React.FC<HeaderProps> = ({
   autoRefreshEnabled = true,
 }) => {
   const [navMenuOpen, setNavMenuOpen] = useState(false);
+  const [loginOpen, setLoginOpen] = useState(false);
   const [session, setSession] = useState<AuthSession | null>(() => loadAuthSession());
+  const [unreadSosCount, setUnreadSosCount] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    const syncLocal = () => {
+      if (active) setSession(loadAuthSession());
+    };
+    const syncUnread = async () => {
+      try {
+        const res = await fetchSosAlertsSummary();
+        if (active) setUnreadSosCount(res.unreadCount);
+      } catch {
+        // Keep last badge count if request fails
+      }
+    };
+    window.addEventListener(AUTH_CHANGED_EVENT, syncLocal);
+    window.addEventListener(SOS_ALERTS_UPDATED_EVENT, syncUnread);
+    void syncUnread();
+    const timer = window.setInterval(() => void syncUnread(), 20000);
+    if (!loadAuthSession()) {
+      void restoreDemoSessionFromServer().then((restored) => {
+        if (active && restored) setSession(restored);
+      });
+    }
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener(AUTH_CHANGED_EVENT, syncLocal);
+      window.removeEventListener(SOS_ALERTS_UPDATED_EVENT, syncUnread);
+    };
+  }, []);
 
   const handleSignOut = () => {
     void signOutAuth().then(() => {
       setSession(null);
     });
+  };
+
+  const handleLoginSuccess = (nextSession: AuthSession) => {
+    setSession(nextSession);
+    setLoginOpen(false);
   };
 
   return (
@@ -160,6 +205,20 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         <Link
+          to="/sos-inbox"
+          title="Open Admin SOS Inbox & WhatsApp / SMS Settings"
+          className="relative inline-flex h-[32px] items-center gap-1.5 rounded-md border border-[#1e293b] bg-[#0f1722] px-2.5 text-[11px] font-medium text-[#CBD5E1] transition-colors hover:border-[#16C7F4]/60 hover:text-white"
+        >
+          <Bell className={`h-3 w-3 ${unreadSosCount > 0 ? 'text-red-400' : 'text-[#16C7F4]'}`} aria-hidden="true" />
+          <span className="hidden sm:inline">Inbox</span>
+          {unreadSosCount > 0 && (
+            <span className="rounded-full bg-red-500 px-1.5 py-0.5 font-mono text-[9px] font-bold leading-none text-white">
+              {unreadSosCount}
+            </span>
+          )}
+        </Link>
+
+        <Link
           to="/"
           title="Return to Chrono Rescue Overview"
           className="inline-flex h-[32px] items-center gap-1.5 rounded-md border border-[#1e293b] bg-[#0f1722] px-2.5 text-[11px] font-medium text-[#CBD5E1] transition-colors hover:border-[#334155] hover:text-white"
@@ -168,15 +227,34 @@ export const Header: React.FC<HeaderProps> = ({
           <span className="hidden sm:inline">Overview</span>
         </Link>
 
-        {session && (
+        {session ? (
           <button
             type="button"
             onClick={handleSignOut}
-            title={`Signed in as ${session.name} (${session.provider}) — click to sign out`}
+            title={`Signed in as ${session.name} (${session.mode === 'supabase' ? 'Supabase' : 'Demo'}) — click to sign out`}
             className="inline-flex h-[32px] items-center gap-1.5 rounded-md border border-[#1e293b] bg-[#0f1722] px-2.5 text-[11px] font-medium text-[#CBD5E1] transition-colors hover:border-[#FF4545]/50 hover:text-[#FF8080]"
           >
+            <span
+              className={`hidden rounded px-1 py-0.5 font-mono text-[8px] font-semibold sm:inline-block ${
+                session.mode === 'supabase'
+                  ? 'bg-[#20D6A0]/15 text-[#20D6A0]'
+                  : 'bg-sky-500/15 text-sky-300'
+              }`}
+            >
+              {session.mode === 'supabase' ? 'AUTH' : 'DEMO'}
+            </span>
             <LogOut className="h-3 w-3" aria-hidden="true" />
             <span className="hidden md:inline">Sign Out</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setLoginOpen(true)}
+            title="Sign in with Demo Operator, Google, Email, or Phone OTP"
+            className="inline-flex h-[32px] items-center gap-1.5 rounded-md border border-[#16C7F4]/35 bg-[#0f1722] px-2.5 text-[11px] font-medium text-[#58DAF9] transition-colors hover:border-[#16C7F4] hover:bg-[#111D30]"
+          >
+            <LogIn className="h-3 w-3" aria-hidden="true" />
+            <span className="hidden sm:inline">Sign In</span>
           </button>
         )}
 
@@ -189,17 +267,19 @@ export const Header: React.FC<HeaderProps> = ({
           <span className="hidden sm:inline">Refresh</span>
         </button>
 
-        <a
-          href={PRIMARY_RESCUE_CONTACT.telHref}
-          title={`Call Primary Rescue Contact: ${PRIMARY_RESCUE_CONTACT.name} (${PRIMARY_RESCUE_CONTACT.displayPhone})`}
-          className="hidden h-[32px] items-center gap-1.5 rounded-md border border-[#16C7F4]/35 bg-[#0f1722] px-2.5 text-[11px] font-medium text-[#E8EEF7] transition-colors hover:border-[#16C7F4] hover:bg-[#111D30] 2xl:inline-flex"
-        >
-          <Phone className="h-3 w-3 text-[#20D6A0]" aria-hidden="true" />
-          <span className="truncate">{PRIMARY_RESCUE_CONTACT.name}</span>
-          <span className="font-mono text-[10px] text-[#58DAF9]">
-            {PRIMARY_RESCUE_CONTACT.displayPhone}
-          </span>
-        </a>
+        {PRIMARY_RESCUE_CONTACT.telHref && (
+          <a
+            href={PRIMARY_RESCUE_CONTACT.telHref}
+            title={`Call Primary Rescue Contact: ${PRIMARY_RESCUE_CONTACT.name} (${PRIMARY_RESCUE_CONTACT.displayPhone})`}
+            className="hidden h-[32px] items-center gap-1.5 rounded-md border border-[#16C7F4]/35 bg-[#0f1722] px-2.5 text-[11px] font-medium text-[#E8EEF7] transition-colors hover:border-[#16C7F4] hover:bg-[#111D30] 2xl:inline-flex"
+          >
+            <Phone className="h-3 w-3 text-[#20D6A0]" aria-hidden="true" />
+            <span className="truncate">{PRIMARY_RESCUE_CONTACT.name}</span>
+            <span className="font-mono text-[10px] text-[#58DAF9]">
+              {PRIMARY_RESCUE_CONTACT.displayPhone}
+            </span>
+          </a>
+        )}
 
         <span
           className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[9px] font-semibold sm:inline-flex ${
@@ -237,6 +317,7 @@ export const Header: React.FC<HeaderProps> = ({
               {[
                 { label: 'Rescue Overview', to: '/' },
                 { label: 'Report SOS', to: '/report-sos' },
+                { label: unreadSosCount > 0 ? `SOS Inbox (${unreadSosCount})` : 'SOS Inbox', to: '/sos-inbox' },
                 { label: 'Incidents Table', to: '/incidents' },
                 { label: 'Relief Resources', to: '/resources' },
                 { label: 'AI Intelligence', to: '/ai-intelligence' },
@@ -255,6 +336,11 @@ export const Header: React.FC<HeaderProps> = ({
           )}
         </div>
       </div>
+      <LoginModal
+        isOpen={loginOpen}
+        onClose={() => setLoginOpen(false)}
+        onSuccess={handleLoginSuccess}
+      />
     </header>
   );
 };

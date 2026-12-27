@@ -4,27 +4,32 @@ import 'leaflet/dist/leaflet.css';
 import {
   Check,
   Crosshair,
+  Globe,
   Loader2,
   MapPin,
   Moon,
+  Navigation,
   PencilRuler,
   Phone,
   RotateCcw,
   Route,
   Search,
+  Square,
   Sun,
   Trash2,
   X,
 } from 'lucide-react';
 import { MAP_CONFIG, PRIMARY_RESCUE_CONTACT } from '../../config/env';
 import {
-  KOLKATA_CENTER,
   KOLKATA_LANDMARKS,
   MEDICAL_CAMPS,
 } from '../../ecc/demoData';
 import {
   NearestResponderMatch,
+  PlaceSearchResult,
+  ReverseGeocodeResult,
   RouteResult,
+  distanceKm,
   fetchOsrmRoute,
   findNearestRescueUnit,
   formatDisplayPhoneNumber,
@@ -32,7 +37,18 @@ import {
   resolveResponderForIncident,
   reverseGeocodeNominatim,
   sanitizePhoneHref,
+  searchPlacesNominatim,
 } from '../../ecc/geoUtils';
+import {
+  assessGpsAccuracy,
+  getDeviceClientId,
+  publishLiveLocation,
+  validateGpsFix,
+  withdrawLiveLocation,
+  type LiveLocationRole,
+  type PublicLiveLocation,
+  type StructuredAddress,
+} from '../../services/liveLocationClient';
 import {
   EccBlockedRoad,
   EccDisasterZone,
@@ -48,6 +64,7 @@ type DrawMode = 'none' | 'zone' | 'road';
 interface DisasterMapProps {
   incidents: EccIncident[];
   responders: EccResponderUnit[];
+  liveLocations?: PublicLiveLocation[];
   disasterZones: EccDisasterZone[];
   blockedRoads: EccBlockedRoad[];
   onAddZone: (zone: EccDisasterZone) => void;
@@ -101,6 +118,8 @@ function buildTileLayer(
   const layer = L.tileLayer(cfg.url, {
     attribution: cfg.attribution,
     maxZoom: cfg.maxZoom,
+    minZoom: 2,
+    noWrap: false,
   });
 
   if (!forceOsmFallback && onFallbackToOsm) {
@@ -128,6 +147,7 @@ function isMapSized(map: L.Map): boolean {
 export const DisasterMap: React.FC<DisasterMapProps> = ({
   incidents,
   responders,
+  liveLocations = [],
   disasterZones,
   blockedRoads,
   onAddZone,
@@ -150,9 +170,12 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
   const tileLayerRef = useRef<L.TileLayer | null>(null);
   const [tileFallbackActive, setTileFallbackActive] = useState(false);
 
-  // Location search & quick jump state
+  // Global place search & quick jump state
   const [jumpQuery, setJumpQuery] = useState('');
   const [jumpOpen, setJumpOpen] = useState(false);
+  const [globalResults, setGlobalResults] = useState<PlaceSearchResult[]>([]);
+  const [globalSearching, setGlobalSearching] = useState(false);
+  const [globalSearchError, setGlobalSearchError] = useState(false);
 
   // Overlay editor state
   const [editorOpen, setEditorOpen] = useState(false);
@@ -166,15 +189,48 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
     name: string;
   } | null>(null);
 
-  // Universal GPS / manual clicked-point state
+  // Real-time device GPS state (strictly separate from manual map clicks & incidents)
+  const myClientIdRef = useRef<string>(getDeviceClientId());
   const [gpsStatus, setGpsStatus] = useState<'idle' | 'locating' | 'ready' | 'error'>('idle');
   const [gpsErrorMsg, setGpsErrorMsg] = useState<string>('');
+  const [isTracking, setIsTracking] = useState(false);
+  const [showGpsPrompt, setShowGpsPrompt] = useState(true);
+  const [sharingLive, setSharingLive] = useState(false);
+  const [shareRole, setShareRole] = useState<LiveLocationRole>('user');
+  const [shareName, setShareName] = useState('');
+  const [shareTeamType, setShareTeamType] = useState('Flood Rescue');
+  const [sharePhone, setSharePhone] = useState('');
+  const [shareError, setShareError] = useState('');
+  const [sharePanelOpen, setSharePanelOpen] = useState(false);
+  const sharingConfigRef = useRef({
+    sharingLive: false,
+    shareRole: 'user' as LiveLocationRole,
+    shareName: '',
+    shareTeamType: 'Flood Rescue',
+    sharePhone: '',
+  });
+  sharingConfigRef.current = {
+    sharingLive,
+    shareRole,
+    shareName,
+    shareTeamType,
+    sharePhone,
+  };
+
+  const watchIdRef = useRef<number | null>(null);
+  const hasCenteredFirstWatchFixRef = useRef(false);
+  const lastGeocodedGpsRef = useRef<{ lat: number; lng: number } | null>(null);
+  const geocodeAbortRef = useRef<AbortController | null>(null);
+  const geocodeSeqRef = useRef(0);
   const [userPin, setUserPin] = useState<{
     lat: number;
     lng: number;
+    accuracy?: number;
     label: string;
+    address?: ReverseGeocodeResult | null;
     source: 'gps' | 'click';
     loadingAddress: boolean;
+    updatedAt?: number;
   } | null>(null);
 
   // Live OSRM route cache keyed by rounded coordinates
@@ -191,6 +247,7 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
     routes: L.LayerGroup;
     events: L.LayerGroup;
     responders: L.LayerGroup;
+    liveUsers: L.LayerGroup;
     clusters: L.LayerGroup;
     incidents: L.LayerGroup;
     userPin: L.LayerGroup;
@@ -222,19 +279,24 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
-    const initialCenter: [number, number] = isValidLatLng(
-      KOLKATA_CENTER[0],
-      KOLKATA_CENTER[1]
-    )
-      ? KOLKATA_CENTER
-      : [22.5726, 88.3639];
-
+    // Neutral global default view; fit to existing incident coordinates if available (no hardcoded city lock)
     const map = L.map(containerRef.current, {
-      center: initialCenter,
-      zoom: MAP_CONFIG.defaultZoom,
+      center: MAP_CONFIG.worldCenter,
+      zoom: MAP_CONFIG.worldZoom,
+      minZoom: 2,
+      maxZoom: 19,
+      worldCopyJump: true,
       zoomControl: false,
       preferCanvas: true,
     });
+
+    const validIncidentPts = incidents
+      .filter((i) => isValidLatLng(i.latitude, i.longitude))
+      .map((i) => [i.latitude, i.longitude] as [number, number]);
+    if (validIncidentPts.length > 0) {
+      const bounds = L.latLngBounds(validIncidentPts);
+      map.fitBounds(bounds, { padding: [48, 48], maxZoom: 12, animate: false });
+    }
 
     L.control.zoom({ position: 'topright' }).addTo(map);
 
@@ -250,6 +312,7 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
       routes: L.layerGroup().addTo(map),
       events: L.layerGroup().addTo(map),
       responders: L.layerGroup().addTo(map),
+      liveUsers: L.layerGroup().addTo(map),
       clusters: L.layerGroup().addTo(map),
       incidents: L.layerGroup().addTo(map),
       userPin: L.layerGroup().addTo(map),
@@ -257,27 +320,44 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
     };
 
     map.on('click', (e: L.LeafletMouseEvent) => {
-      const lat = Number(e.latlng.lat.toFixed(5));
-      const lng = Number(e.latlng.lng.toFixed(5));
+      const lat = Number(e.latlng.lat.toFixed(6));
+      const lng = Number(e.latlng.lng.toFixed(6));
       if (!isValidLatLng(lat, lng)) return;
       if (drawModeRef.current !== 'none') {
         setDraftPoints((prev) => [...prev, [lat, lng]]);
         return;
       }
-      // Drop universal pin & reverse-geocode via Nominatim anywhere worldwide
+      // Manual map click pin (distinct from real device GPS; aborts stale reverse-geocode requests)
       setGpsErrorMsg('');
       setGpsStatus('ready');
+      setShowGpsPrompt(false);
+      if (watchIdRef.current !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+        setIsTracking(false);
+      }
+      geocodeAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      geocodeAbortRef.current = ctrl;
+      const seq = ++geocodeSeqRef.current;
+
       setUserPin({
         lat,
         lng,
-        label: `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
+        label: `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+        address: null,
         source: 'click',
         loadingAddress: true,
+        updatedAt: Date.now(),
       });
-      void reverseGeocodeNominatim(lat, lng).then((geo) => {
+      void reverseGeocodeNominatim(lat, lng, ctrl.signal).then((geo) => {
+        if (seq !== geocodeSeqRef.current || ctrl.signal.aborted) return;
         setUserPin((curr) =>
-          curr && Math.abs(curr.lat - lat) < 0.0001 && Math.abs(curr.lng - lng) < 0.0001
-            ? { ...curr, label: geo.shortName, loadingAddress: false }
+          curr &&
+          curr.source === 'click' &&
+          Math.abs(curr.lat - lat) < 0.0001 &&
+          Math.abs(curr.lng - lng) < 0.0001
+            ? { ...curr, label: geo.shortName, address: geo, loadingAddress: false }
             : curr
         );
       });
@@ -305,6 +385,14 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
       window.cancelAnimationFrame(rafId);
       window.clearTimeout(mountTimer);
       resizeObserver.disconnect();
+      geocodeAbortRef.current?.abort();
+      if (watchIdRef.current !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+      if (sharingConfigRef.current.sharingLive) {
+        void withdrawLiveLocation(myClientIdRef.current);
+      }
       map.stop();
       map.remove();
       mapRef.current = null;
@@ -327,10 +415,20 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
     }).addTo(map);
   }, [layers.darkBasemap, tileFallbackActive]);
 
-  // Reset view trigger
+  // Reset view trigger — fit active incidents worldwide or neutral global view
   useEffect(() => {
     if (!resetTrigger) return;
-    safeFlyTo(KOLKATA_CENTER[0], KOLKATA_CENTER[1], MAP_CONFIG.defaultZoom);
+    const map = mapRef.current;
+    if (!map) return;
+    const validPts = incidents
+      .filter((i) => isValidLatLng(i.latitude, i.longitude))
+      .map((i) => [i.latitude, i.longitude] as [number, number]);
+    if (validPts.length > 0) {
+      map.stop();
+      map.fitBounds(L.latLngBounds(validPts), { padding: [48, 48], maxZoom: 12, animate: true });
+    } else {
+      safeFlyTo(MAP_CONFIG.worldCenter[0], MAP_CONFIG.worldCenter[1], MAP_CONFIG.worldZoom);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resetTrigger]);
 
@@ -491,7 +589,7 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
           .bindPopup(
             `<div style="font-size:12px;line-height:1.4">
               <strong style="color:${escapeHtml(zone.color)}">${escapeHtml(zone.name)}</strong><br/>
-              <span style="color:#94a3b8">${zone.isCustom ? 'Custom operator zone' : 'Kolkata sector overlay'}</span>
+              <span style="color:#94a3b8">${zone.isCustom ? 'Custom operator zone' : 'Disaster zone overlay'}</span>
             </div>`
           )
           .addTo(groups.zones);
@@ -686,38 +784,133 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
       });
     }
 
-    // Responders
+    // Responders (clearly distinguishes LIVE GPS teams from static base stations)
     if (layers.responders) {
       responders.forEach((unit) => {
         if (!isValidLatLng(unit.latitude, unit.longitude)) return;
-        const activeRing =
-          unit.status === 'En Route' ? '0 0 0 2px #16C7F4, 0 0 14px rgba(22,199,244,0.6)' : '0 0 12px rgba(32,214,160,0.5)';
+        const isLive = Boolean(unit.isLiveGps);
+        if (isLive && typeof unit.accuracy === 'number' && unit.accuracy > 0) {
+          L.circle([unit.latitude, unit.longitude], {
+            radius: Math.max(8, unit.accuracy),
+            color: '#10B981',
+            weight: 1.5,
+            opacity: 0.65,
+            fillColor: '#10B981',
+            fillOpacity: 0.12,
+            interactive: false,
+          }).addTo(groups.responders);
+        }
+        const activeRing = isLive
+          ? '0 0 0 3px #FFFFFF, 0 0 18px rgba(16,185,129,0.85)'
+          : unit.status === 'En Route'
+          ? '0 0 0 2px #16C7F4, 0 0 14px rgba(22,199,244,0.6)'
+          : '0 0 12px rgba(32,214,160,0.5)';
+        const size = isLive ? 28 : 24;
         const icon = L.divIcon({
-          className: 'ecc-responder-pin',
+          className: isLive ? 'ecc-responder-live' : 'ecc-responder-pin',
           html: `<div style="
-            width:24px;height:24px;border-radius:9999px;
-            background:${unit.status === 'En Route' ? '#16C7F4' : '#20D6A0'};
+            width:${size}px;height:${size}px;border-radius:9999px;
+            background:${isLive ? '#10B981' : unit.status === 'En Route' ? '#16C7F4' : '#20D6A0'};
             border:2px solid #050B16;
             color:#050B16;font-family:IBM Plex Mono,monospace;
             font-size:10px;font-weight:800;
             display:flex;align-items:center;justify-content:center;
             box-shadow:${activeRing};
-          ">${unit.type === 'Fire' ? 'F' : unit.type === 'Medical' ? 'M' : unit.type === 'Flood Rescue' ? 'B' : 'A'}</div>`,
-          iconSize: [24, 24],
-          iconAnchor: [12, 12],
+          ">${unit.type === 'Fire' ? 'F' : unit.type === 'Medical' ? 'M' : unit.type === 'Flood Rescue' ? 'B' : 'R'}</div>`,
+          iconSize: [size, size],
+          iconAnchor: [size / 2, size / 2],
         });
 
-        L.marker([unit.latitude, unit.longitude], { icon, zIndexOffset: 400 })
-          .bindPopup(
-            `<div style="font-size:12px;line-height:1.45">
-              <strong style="color:#20D6A0">${escapeHtml(unit.name)}</strong><br/>
-              <span style="color:#cbd5e1">${escapeHtml(unit.type)} · ${escapeHtml(unit.status)}</span><br/>
-              <span style="color:#94a3b8">${escapeHtml(unit.locationName)}</span>
-            </div>`
-          )
-          .addTo(groups.responders);
+        const accInfo =
+          isLive && typeof unit.accuracy === 'number' ? ` · ±${Math.round(unit.accuracy)}m` : '';
+        const marker = L.marker([unit.latitude, unit.longitude], {
+          icon,
+          zIndexOffset: isLive ? 950 : 400,
+        }).bindPopup(
+          `<div style="font-size:12px;line-height:1.45">
+            <strong style="color:${isLive ? '#10B981' : '#20D6A0'}">${escapeHtml(unit.name)}</strong><br/>
+            <span style="color:#cbd5e1">${escapeHtml(unit.type)} · ${
+              isLive ? 'LIVE GPS TEAM' : 'Static Base Station'
+            }${escapeHtml(accInfo)}</span><br/>
+            <span style="color:#94a3b8">${escapeHtml(unit.locationName)}</span><br/>
+            <span style="font-family:IBM Plex Mono,monospace;font-size:10px;color:#64748b">${unit.latitude.toFixed(
+              5
+            )}, ${unit.longitude.toFixed(5)}</span>
+          </div>`
+        );
+        if (isLive) {
+          marker.bindTooltip(escapeHtml(`TEAM: ${unit.name}${accInfo}`), {
+            permanent: true,
+            direction: 'bottom',
+            offset: [0, 16],
+            className: tooltipClass,
+          });
+        }
+        marker.addTo(groups.responders);
       });
     }
+
+    // Distinct live markers for OTHER connected users sharing real device GPS
+    liveLocations.forEach((loc) => {
+      if (loc.role !== 'user') return;
+      if (loc.clientId === myClientIdRef.current) return;
+      if (!isValidLatLng(loc.latitude, loc.longitude)) return;
+
+      if (loc.accuracy > 0) {
+        L.circle([loc.latitude, loc.longitude], {
+          radius: Math.max(8, loc.accuracy),
+          color: '#A855F7',
+          weight: 1.5,
+          opacity: 0.55,
+          fillColor: '#A855F7',
+          fillOpacity: 0.12,
+          interactive: false,
+        }).addTo(groups.liveUsers);
+      }
+
+      const initials = (loc.displayName || 'U')
+        .split(' ')
+        .map((p) => p[0])
+        .join('')
+        .slice(0, 2)
+        .toUpperCase();
+      const userIcon = L.divIcon({
+        className: 'ecc-remote-user-pin',
+        html: `<div style="
+          width:24px;height:24px;border-radius:9999px;
+          background:#9333EA;border:2.5px solid #FFFFFF;
+          color:#FFFFFF;font-family:IBM Plex Mono,monospace;
+          font-size:9px;font-weight:800;
+          display:flex;align-items:center;justify-content:center;
+          box-shadow:0 0 0 4px rgba(147,51,234,0.28),0 3px 10px rgba(15,23,42,0.5);
+        ">${escapeHtml(initials)}</div>`,
+        iconSize: [24, 24],
+        iconAnchor: [12, 12],
+      });
+
+      const addrLabel = loc.address?.shortName || `${loc.latitude.toFixed(5)}, ${loc.longitude.toFixed(5)}`;
+      const districtLine = [loc.address?.district, loc.address?.state, loc.address?.country]
+        .filter(Boolean)
+        .join(', ');
+      L.marker([loc.latitude, loc.longitude], { icon: userIcon, zIndexOffset: 880 })
+        .bindPopup(
+          `<div style="font-size:12px;line-height:1.45">
+            <strong style="color:#C084FC">${escapeHtml(loc.displayName)} (Live User)</strong><br/>
+            <span>${escapeHtml(addrLabel)}</span><br/>
+            ${districtLine ? `<span style="color:#94a3b8">${escapeHtml(districtLine)}</span><br/>` : ''}
+            <span style="font-family:IBM Plex Mono,monospace;font-size:10px;color:#64748b">${loc.latitude.toFixed(
+              6
+            )}, ${loc.longitude.toFixed(6)} (±${Math.round(loc.accuracy)}m)</span>
+          </div>`
+        )
+        .bindTooltip(escapeHtml(`${loc.displayName} (±${Math.round(loc.accuracy)}m)`), {
+          permanent: true,
+          direction: 'top',
+          offset: [0, -14],
+          className: tooltipClass,
+        })
+        .addTo(groups.liveUsers);
+    });
 
     // Dynamic zone cluster counters
     if (layers.clusters && incidents.length > 0) {
@@ -820,27 +1013,65 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
       });
     }
 
-    // Universal GPS / Clicked Pin + Nearest Rescue Team Route Preview
+    // Real-time Blue GPS Location Marker + Accuracy Circle (distinct from incident & responder markers)
     if (userPin && isValidLatLng(userPin.lat, userPin.lng)) {
+      if (userPin.source === 'gps') {
+        const accuracyMeters =
+          typeof userPin.accuracy === 'number' && Number.isFinite(userPin.accuracy) && userPin.accuracy > 0
+            ? userPin.accuracy
+            : 25;
+
+        L.circle([userPin.lat, userPin.lng], {
+          radius: Math.max(5, accuracyMeters),
+          color: '#2563EB',
+          weight: 1.75,
+          opacity: 0.72,
+          fillColor: '#3B82F6',
+          fillOpacity: 0.16,
+          interactive: false,
+        }).addTo(groups.userPin);
+      }
+
+      const isGps = userPin.source === 'gps';
       const pinIcon = L.divIcon({
-        className: 'ecc-gps-pin',
-        html: `<div style="
-          width:28px;height:28px;border-radius:9999px;
-          background:#0284C7;border:3px solid #FFFFFF;
-          color:#FFFFFF;font-family:IBM Plex Mono,monospace;
-          font-size:11px;font-weight:800;
-          display:flex;align-items:center;justify-content:center;
-          box-shadow:0 0 0 6px rgba(2,132,199,0.28),0 4px 14px rgba(15,23,42,0.45);
-        ">${userPin.source === 'gps' ? '◎' : 'P'}</div>`,
-        iconSize: [28, 28],
-        iconAnchor: [14, 14],
+        className: isGps ? 'ecc-gps-pin-live' : 'ecc-manual-pin',
+        html: isGps
+          ? `<div style="position:relative;width:22px;height:22px;display:flex;align-items:center;justify-content:center;">
+              <div style="position:absolute;inset:-6px;border-radius:9999px;background:rgba(59,130,246,0.28);animation:ping 2s cubic-bezier(0,0,0.2,1) infinite;"></div>
+              <div style="width:18px;height:18px;border-radius:9999px;background:#2563EB;border:3px solid #FFFFFF;box-shadow:0 0 0 4px rgba(37,99,235,0.3),0 3px 10px rgba(15,23,42,0.5);"></div>
+            </div>`
+          : `<div style="
+              width:26px;height:26px;border-radius:9999px;
+              background:#6366F1;border:2.5px solid #FFFFFF;
+              color:#FFFFFF;font-family:IBM Plex Mono,monospace;
+              font-size:10px;font-weight:800;
+              display:flex;align-items:center;justify-content:center;
+              box-shadow:0 0 0 5px rgba(99,102,241,0.25),0 4px 12px rgba(15,23,42,0.45);
+            ">P</div>`,
+        iconSize: isGps ? [22, 22] : [26, 26],
+        iconAnchor: isGps ? [11, 11] : [13, 13],
       });
 
-      L.marker([userPin.lat, userPin.lng], { icon: pinIcon, zIndexOffset: 1000 })
-        .bindTooltip(escapeHtml(userPin.label), {
+      const accuracySuffix =
+        isGps && typeof userPin.accuracy === 'number'
+          ? ` (±${Math.round(userPin.accuracy)}m)`
+          : '';
+      L.marker([userPin.lat, userPin.lng], { icon: pinIcon, zIndexOffset: 1050 })
+        .bindPopup(
+          `<div style="font-size:12px;line-height:1.45">
+            <strong style="color:${isGps ? '#2563EB' : '#6366F1'}">${
+              isGps ? 'Your Real GPS Location' : 'Selected Map Point'
+            }</strong><br/>
+            <span>${escapeHtml(userPin.label)}</span><br/>
+            <span style="font-family:IBM Plex Mono,monospace;font-size:10px;color:#64748b">${userPin.lat.toFixed(
+              6
+            )}, ${userPin.lng.toFixed(6)}${escapeHtml(accuracySuffix)}</span>
+          </div>`
+        )
+        .bindTooltip(escapeHtml(isGps ? `You are here${accuracySuffix}` : userPin.label), {
           permanent: true,
           direction: 'top',
-          offset: [0, -18],
+          offset: [0, -16],
           className: tooltipClass,
         })
         .addTo(groups.userPin);
@@ -895,6 +1126,7 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
   }, [
     incidents,
     responders,
+    liveLocations,
     disasterZones,
     blockedRoads,
     selectedId,
@@ -942,12 +1174,41 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
     }
   }, [drawMode, draftPoints, draftColor]);
 
+  // Debounced worldwide Nominatim place/country/city search
+  useEffect(() => {
+    const trimmed = jumpQuery.trim();
+    if (trimmed.length < 2 || !jumpOpen) {
+      setGlobalResults([]);
+      setGlobalSearching(false);
+      setGlobalSearchError(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setGlobalSearching(true);
+    setGlobalSearchError(false);
+
+    const timer = window.setTimeout(() => {
+      void searchPlacesNominatim(trimmed, controller.signal).then((res) => {
+        if (controller.signal.aborted) return;
+        setGlobalResults(res.results);
+        setGlobalSearchError(!res.ok);
+        setGlobalSearching(false);
+      });
+    }, 320);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [jumpQuery, jumpOpen]);
+
   // Filtered landmark & incident jump results
   const jumpResults = useMemo(() => {
     const q = jumpQuery.trim().toLowerCase();
     const landmarkMatches = KOLKATA_LANDMARKS.filter(
       (l) => !q || l.name.toLowerCase().includes(q) || l.sector.toLowerCase().includes(q)
-    ).slice(0, q ? 6 : 6);
+    ).slice(0, q ? 4 : 6);
 
     const incidentMatches = q
       ? incidents
@@ -995,51 +1256,252 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
     setDraftName('');
   };
 
-  const handleLocateMe = () => {
+  const pushPinToServer = async (
+    lat: number,
+    lng: number,
+    accuracy: number,
+    heading: number | null,
+    speed: number | null,
+    address: StructuredAddress | null
+  ) => {
+    const cfg = sharingConfigRef.current;
+    if (!cfg.sharingLive) return;
+    try {
+      setShareError('');
+      await publishLiveLocation({
+        clientId: myClientIdRef.current,
+        role: cfg.shareRole,
+        displayName:
+          cfg.shareName.trim() ||
+          (cfg.shareRole === 'rescue_team' ? 'Rescue Team Unit' : 'Field User'),
+        teamType: cfg.shareRole === 'rescue_team' ? cfg.shareTeamType : undefined,
+        phone: cfg.sharePhone.trim() || undefined,
+        latitude: lat,
+        longitude: lng,
+        accuracy,
+        heading,
+        speed,
+        address,
+      });
+    } catch (err) {
+      setShareError(err instanceof Error ? err.message : 'Unable to sync live location to server.');
+    }
+  };
+
+  const applyRealGpsPosition = (pos: GeolocationPosition, recenterZoom: number | null) => {
+    const lat = Number(pos.coords.latitude.toFixed(6));
+    const lng = Number(pos.coords.longitude.toFixed(6));
+    const accuracy = Number.isFinite(pos.coords.accuracy) ? pos.coords.accuracy : undefined;
+    const heading = Number.isFinite(pos.coords.heading) ? pos.coords.heading : null;
+    const speed = Number.isFinite(pos.coords.speed) ? pos.coords.speed : null;
+
+    const validation = validateGpsFix(lat, lng, accuracy);
+    if (!validation.valid) {
+      setGpsStatus('error');
+      setGpsErrorMsg(validation.error ?? 'Device returned invalid GPS coordinates.');
+      return;
+    }
+
+    setGpsStatus('ready');
+    setGpsErrorMsg('');
+    setShowGpsPrompt(false);
+
+    const lastGeo = lastGeocodedGpsRef.current;
+    const shouldGeocode = !lastGeo || distanceKm(lastGeo.lat, lastGeo.lng, lat, lng) > 0.025;
+
+    setUserPin((prev) => ({
+      lat,
+      lng,
+      accuracy,
+      label:
+        !shouldGeocode && prev?.source === 'gps' && prev.label
+          ? prev.label
+          : `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+      address: !shouldGeocode && prev?.source === 'gps' ? prev.address ?? null : null,
+      source: 'gps',
+      loadingAddress: shouldGeocode,
+      updatedAt: Date.now(),
+    }));
+
+    if (recenterZoom !== null) {
+      safeFlyTo(lat, lng, recenterZoom);
+    } else if (mapRef.current) {
+      mapRef.current.panTo([lat, lng], { animate: true, duration: 0.45 });
+    }
+
+    if (shouldGeocode) {
+      lastGeocodedGpsRef.current = { lat, lng };
+      geocodeAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      geocodeAbortRef.current = ctrl;
+      const seq = ++geocodeSeqRef.current;
+
+      void reverseGeocodeNominatim(lat, lng, ctrl.signal).then((geo) => {
+        if (seq !== geocodeSeqRef.current || ctrl.signal.aborted) return;
+        setUserPin((curr) =>
+          curr &&
+          curr.source === 'gps' &&
+          Math.abs(curr.lat - lat) < 0.0005 &&
+          Math.abs(curr.lng - lng) < 0.0005
+            ? { ...curr, label: geo.shortName, address: geo, loadingAddress: false }
+            : curr
+        );
+        if (sharingConfigRef.current.sharingLive && accuracy !== undefined) {
+          void pushPinToServer(lat, lng, accuracy, heading, speed, geo.ok ? geo : null);
+        }
+      });
+    } else if (sharingConfigRef.current.sharingLive && accuracy !== undefined) {
+      void pushPinToServer(lat, lng, accuracy, heading, speed, null);
+    }
+  };
+
+  const formatGeolocationError = (err: GeolocationPositionError): string => {
+    if (err.code === err.PERMISSION_DENIED) {
+      return 'Location permission denied. Allow location access in your browser site settings to view your real GPS position.';
+    }
+    if (err.code === err.POSITION_UNAVAILABLE) {
+      return 'GPS position unavailable. Check that device location services are turned on.';
+    }
+    if (err.code === err.TIMEOUT) {
+      return 'GPS request timed out. Move near a window/outdoors for stronger signal and tap Locate Me again.';
+    }
+    return 'Unable to retrieve your device GPS position.';
+  };
+
+  const ensureGeolocationSupported = (): boolean => {
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      setGpsStatus('error');
+      setGpsErrorMsg('Device GPS requires HTTPS or localhost. Open the app over HTTPS to enable location access.');
+      return false;
+    }
     if (!navigator.geolocation) {
       setGpsStatus('error');
-      setGpsErrorMsg('Geolocation is not supported in this browser. Click anywhere on the map to pin your location.');
-      return;
+      setGpsErrorMsg('Geolocation is not supported in this browser.');
+      return false;
+    }
+    return true;
+  };
+
+  const handleLocateMe = () => {
+    if (!ensureGeolocationSupported()) return;
+
+    setGpsStatus('locating');
+    setGpsErrorMsg('');
+    setShowGpsPrompt(false);
+
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        applyRealGpsPosition(pos, 16);
+      },
+      (err) => {
+        setGpsStatus('error');
+        setGpsErrorMsg(formatGeolocationError(err));
+      },
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }
+    );
+  };
+
+  const handleStartTracking = () => {
+    if (!ensureGeolocationSupported()) return;
+    if (watchIdRef.current !== null) {
+      navigator.geolocation.clearWatch(watchIdRef.current);
+      watchIdRef.current = null;
     }
 
     setGpsStatus('locating');
     setGpsErrorMsg('');
+    setShowGpsPrompt(false);
+    setIsTracking(true);
+    hasCenteredFirstWatchFixRef.current = false;
 
-    navigator.geolocation.getCurrentPosition(
+    const id = navigator.geolocation.watchPosition(
       (pos) => {
-        const lat = Number(pos.coords.latitude.toFixed(5));
-        const lng = Number(pos.coords.longitude.toFixed(5));
-        setGpsStatus('ready');
-        setUserPin({
-          lat,
-          lng,
-          label: `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
-          source: 'gps',
-          loadingAddress: true,
-        });
-        safeFlyTo(lat, lng, 14);
-        void reverseGeocodeNominatim(lat, lng).then((geo) => {
-          setUserPin((curr) =>
-            curr && Math.abs(curr.lat - lat) < 0.0001 && Math.abs(curr.lng - lng) < 0.0001
-              ? { ...curr, label: geo.shortName, loadingAddress: false }
-              : curr
-          );
-        });
+        const shouldZoom = !hasCenteredFirstWatchFixRef.current;
+        hasCenteredFirstWatchFixRef.current = true;
+        applyRealGpsPosition(pos, shouldZoom ? 16 : null);
       },
       (err) => {
         setGpsStatus('error');
+        setGpsErrorMsg(formatGeolocationError(err));
         if (err.code === err.PERMISSION_DENIED) {
-          setGpsErrorMsg('Location permission denied. Enable location access or click anywhere on the map.');
-        } else if (err.code === err.POSITION_UNAVAILABLE) {
-          setGpsErrorMsg('GPS position unavailable. Click anywhere on the map to set your pin.');
-        } else if (err.code === err.TIMEOUT) {
-          setGpsErrorMsg('Location request timed out. Try again or click anywhere on the map.');
-        } else {
-          setGpsErrorMsg('Could not get your location. Click anywhere on the map to pin manually.');
+          if (watchIdRef.current !== null) {
+            navigator.geolocation.clearWatch(watchIdRef.current);
+            watchIdRef.current = null;
+          }
+          setIsTracking(false);
+          if (sharingConfigRef.current.sharingLive) {
+            setSharingLive(false);
+            void withdrawLiveLocation(myClientIdRef.current);
+          }
         }
       },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }
     );
+    watchIdRef.current = id;
+  };
+
+  const handleStopTracking = () => {
+    if (watchIdRef.current !== null && navigator.geolocation) {
+      navigator.geolocation.clearWatch(watchIdRef.current);
+      watchIdRef.current = null;
+    }
+    setIsTracking(false);
+  };
+
+  const handleEnableSharing = () => {
+    if (!ensureGeolocationSupported()) return;
+    setShareError('');
+    setSharingLive(true);
+    sharingConfigRef.current.sharingLive = true;
+
+    if (userPin?.source === 'gps' && typeof userPin.accuracy === 'number') {
+      void pushPinToServer(
+        userPin.lat,
+        userPin.lng,
+        userPin.accuracy,
+        null,
+        null,
+        userPin.address?.ok ? userPin.address : null
+      );
+    }
+    if (!isTracking) {
+      handleStartTracking();
+    }
+    setSharePanelOpen(false);
+  };
+
+  const handleStopSharing = () => {
+    setSharingLive(false);
+    sharingConfigRef.current.sharingLive = false;
+    setShareError('');
+    void withdrawLiveLocation(myClientIdRef.current);
+  };
+
+  const handleFlyToPlace = (place: PlaceSearchResult) => {
+    const map = mapRef.current;
+    if (map && place.boundingBox) {
+      const [south, north, west, east] = place.boundingBox;
+      if (isValidLatLng(south, west) && isValidLatLng(north, east)) {
+        map.stop();
+        map.flyToBounds(
+          [
+            [south, west],
+            [north, east],
+          ],
+          { padding: [36, 36], maxZoom: 16, duration: 0.7 }
+        );
+      } else {
+        safeFlyTo(place.lat, place.lng, 12);
+      }
+    } else {
+      safeFlyTo(place.lat, place.lng, 12);
+    }
+    setJumpQuery(place.name);
+    setJumpOpen(false);
+  };
+
+  const handleGlobalView = () => {
+    safeFlyTo(MAP_CONFIG.worldCenter[0], MAP_CONFIG.worldCenter[1], MAP_CONFIG.worldZoom);
   };
 
   const userPinRoute = useMemo(() => {
@@ -1067,10 +1529,10 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
         aria-label="Interactive live rescue map"
       />
 
-      {/* Top-Left: Universal Location Search + Locate Me + Light/Dark Toggle + Overlay Editor */}
-      <div className="pointer-events-none absolute top-3 left-3 z-[400] flex max-w-[calc(100%-64px)] flex-col gap-2 sm:max-w-[430px]">
+      {/* Top-Left: Global Place Search + Locate Me + Global View + Light/Dark Toggle + Overlay Editor */}
+      <div className="pointer-events-none absolute top-3 left-3 z-[400] flex max-w-[calc(100%-64px)] flex-col gap-2 sm:max-w-[490px]">
         <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
-          <div className="relative min-w-[165px] flex-1">
+          <div className="relative min-w-[175px] flex-1">
             <Search
               className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[#8292A8]"
               aria-hidden="true"
@@ -1083,8 +1545,8 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
                 setJumpQuery(e.target.value);
                 setJumpOpen(true);
               }}
-              placeholder="Search place, landmark, or ID..."
-              aria-label="Search landmarks or incidents"
+              placeholder="Search country, city, landmark, or ID..."
+              aria-label="Search countries, cities, landmarks, or incidents"
               className="h-[32px] w-full rounded-md border border-[#1D2B40] bg-[#050B16]/92 pr-7 pl-8 text-[11px] text-[#E8EEF7] placeholder:text-[#64748B] shadow-lg backdrop-blur-md focus:border-[#16C7F4] focus:outline-none"
             />
             {jumpQuery && (
@@ -1092,6 +1554,7 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
                 type="button"
                 onClick={() => {
                   setJumpQuery('');
+                  setGlobalResults([]);
                   setJumpOpen(false);
                 }}
                 aria-label="Clear search"
@@ -1106,15 +1569,26 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
             type="button"
             onClick={handleLocateMe}
             disabled={gpsStatus === 'locating'}
-            title="Use My Location (Universal GPS)"
-            className="inline-flex h-[32px] shrink-0 items-center gap-1 rounded-md border border-[#0284C7]/70 bg-[#050B16]/92 px-2.5 text-[10px] font-semibold text-[#58DAF9] shadow-lg backdrop-blur-md transition-colors hover:border-[#38BDF8] hover:bg-[#0B1D33] disabled:opacity-60"
+            title="Find My Real GPS Location"
+            className="inline-flex h-[32px] shrink-0 items-center gap-1 rounded-md border border-[#2563EB] bg-[#2563EB] px-2.5 text-[10px] font-semibold text-white shadow-lg transition-colors hover:bg-[#1D4ED8] disabled:opacity-60"
           >
             {gpsStatus === 'locating' ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
             ) : (
               <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
             )}
-            <span className="hidden sm:inline">Locate Me</span>
+            <span>Locate Me</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleGlobalView}
+            title="Zoom out to Global View"
+            aria-label="Zoom out to global map view"
+            className="inline-flex h-[32px] shrink-0 items-center gap-1 rounded-md border border-[#1D2B40] bg-[#050B16]/92 px-2 text-[10px] font-semibold text-[#E8EEF7] shadow-lg backdrop-blur-md transition-colors hover:border-[#16C7F4]"
+          >
+            <Globe className="h-3.5 w-3.5 text-[#38BDF8]" aria-hidden="true" />
+            <span className="hidden md:inline">World</span>
           </button>
 
           <button
@@ -1125,17 +1599,17 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
             }}
             title={`Switch to ${layers.darkBasemap ? 'Light' : 'Dark'} basemap`}
             aria-label={`Switch map to ${layers.darkBasemap ? 'light' : 'dark'} basemap`}
-            className="inline-flex h-[32px] shrink-0 items-center gap-1 rounded-md border border-[#1D2B40] bg-[#050B16]/92 px-2.5 text-[10px] font-semibold text-[#E8EEF7] shadow-lg backdrop-blur-md transition-colors hover:border-[#16C7F4]"
+            className="inline-flex h-[32px] shrink-0 items-center gap-1 rounded-md border border-[#1D2B40] bg-[#050B16]/92 px-2 text-[10px] font-semibold text-[#E8EEF7] shadow-lg backdrop-blur-md transition-colors hover:border-[#16C7F4]"
           >
             {layers.darkBasemap ? (
               <>
                 <Sun className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
-                <span className="hidden md:inline">Light</span>
+                <span className="hidden lg:inline">Light</span>
               </>
             ) : (
               <>
                 <Moon className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
-                <span className="hidden md:inline">Dark</span>
+                <span className="hidden lg:inline">Dark</span>
               </>
             )}
           </button>
@@ -1146,20 +1620,50 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
               setEditorOpen((v) => !v);
               setJumpOpen(false);
             }}
-            className={`inline-flex h-[32px] shrink-0 items-center gap-1 rounded-md border px-2.5 text-[10px] font-semibold shadow-lg backdrop-blur-md transition-colors ${
+            className={`inline-flex h-[32px] shrink-0 items-center gap-1 rounded-md border px-2 text-[10px] font-semibold shadow-lg backdrop-blur-md transition-colors ${
               editorOpen || drawMode !== 'none'
                 ? 'border-[#FF9B42] bg-[#FF9B42]/20 text-[#FFB067]'
                 : 'border-[#1D2B40] bg-[#050B16]/92 text-[#CBD5E1] hover:border-[#2C405E]'
             }`}
           >
             <PencilRuler className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">Overlays</span>
+            <span className="hidden lg:inline">Overlays</span>
           </button>
         </div>
 
+        {/* Non-blocking offer to enable real device GPS when opening the map */}
+        {showGpsPrompt && !userPin && gpsStatus === 'idle' && (
+          <div className="pointer-events-auto flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#2563EB]/50 bg-[#050B16]/94 px-2.5 py-2 text-[10px] text-[#E8EEF7] shadow-xl backdrop-blur-md">
+            <span className="flex items-center gap-1.5">
+              <Navigation className="h-3.5 w-3.5 shrink-0 text-[#60A5FA]" aria-hidden="true" />
+              <span>Enable device GPS to center on your live location?</span>
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleLocateMe}
+                className="rounded bg-[#2563EB] px-2 py-1 font-semibold text-white hover:bg-[#1D4ED8]"
+              >
+                Enable GPS
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowGpsPrompt(false)}
+                aria-label="Dismiss GPS prompt"
+                className="rounded p-0.5 text-[#8292A8] hover:text-white"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Inline GPS Error Banner */}
         {gpsStatus === 'error' && gpsErrorMsg && (
-          <div className="pointer-events-auto flex items-start justify-between gap-2 rounded-md border border-[#FF9B42]/60 bg-[#050B16]/95 px-2.5 py-2 text-[10px] text-[#FFD09B] shadow-xl backdrop-blur-md">
+          <div
+            role="alert"
+            className="pointer-events-auto flex items-start justify-between gap-2 rounded-md border border-[#FF9B42]/60 bg-[#050B16]/95 px-2.5 py-2 text-[10px] text-[#FFD09B] shadow-xl backdrop-blur-md"
+          >
             <span>{gpsErrorMsg}</span>
             <button
               type="button"
@@ -1175,24 +1679,59 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
           </div>
         )}
 
-        {/* Active GPS / Clicked Pin Card with Nearest Rescue Team & Log SOS */}
-        {userPin && (
-          <div className="pointer-events-auto rounded-lg border border-[#0284C7]/60 bg-[#050B16]/95 p-2.5 text-[11px] text-[#E8EEF7] shadow-2xl backdrop-blur-md">
+        {/* Active Real GPS / Manual Clicked Pin Card */}
+        {userPin && (() => {
+          const accInfo = userPin.source === 'gps' ? assessGpsAccuracy(userPin.accuracy) : null;
+          const addr = userPin.address;
+          return (
+          <div className="pointer-events-auto rounded-lg border border-[#2563EB]/65 bg-[#050B16]/95 p-2.5 text-[11px] text-[#E8EEF7] shadow-2xl backdrop-blur-md">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
-                <p className="font-mono text-[9px] font-semibold tracking-wider text-[#38BDF8]">
-                  {userPin.source === 'gps' ? 'LIVE GPS LOCATION' : 'SELECTED MAP POINT'}
-                </p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <p
+                    className={`font-mono text-[9px] font-semibold tracking-wider ${
+                      userPin.source === 'gps' ? 'text-[#60A5FA]' : 'text-[#A5B4FC]'
+                    }`}
+                  >
+                    {userPin.source === 'gps' ? 'YOUR LIVE GPS LOCATION' : 'SELECTED MAP POINT'}
+                  </p>
+                  {isTracking && userPin.source === 'gps' && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#2563EB]/25 px-1.5 py-0.5 font-mono text-[8px] font-semibold text-[#93C5FD]">
+                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#60A5FA]" />
+                      TRACKING
+                    </span>
+                  )}
+                  {sharingLive && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#10B981]/20 px-1.5 py-0.5 font-mono text-[8px] font-semibold text-[#6EE7B7]">
+                      SHARING ({shareRole === 'rescue_team' ? 'TEAM' : 'USER'})
+                    </span>
+                  )}
+                </div>
                 <p className="mt-0.5 truncate font-semibold text-white">
-                  {userPin.loadingAddress ? 'Resolving address...' : userPin.label}
+                  {userPin.loadingAddress ? 'Resolving exact address...' : userPin.label}
                 </p>
+                {addr && addr.ok && (
+                  <p className="mt-0.5 text-[10px] text-[#CBD5E1]">
+                    {[addr.road, addr.locality, addr.city, addr.district, addr.state, addr.country]
+                      .filter(Boolean)
+                      .filter((v, i, arr) => arr.indexOf(v) === i)
+                      .join(' · ')}
+                  </p>
+                )}
                 <p className="font-mono text-[9px] tabular-nums text-[#94A3B8]">
-                  {userPin.lat.toFixed(5)}, {userPin.lng.toFixed(5)}
+                  Lat: {userPin.lat.toFixed(6)} · Lng: {userPin.lng.toFixed(6)}
+                  {accInfo ? ` · ${accInfo.label}` : ''}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setUserPin(null)}
+                onClick={() => {
+                  handleStopTracking();
+                  if (sharingLive) handleStopSharing();
+                  geocodeAbortRef.current?.abort();
+                  setUserPin(null);
+                  lastGeocodedGpsRef.current = null;
+                }}
                 aria-label="Clear pin"
                 className="rounded p-0.5 text-[#8292A8] hover:text-white"
               >
@@ -1200,12 +1739,146 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
               </button>
             </div>
 
+            {accInfo?.isPoor && (
+              <div
+                role="alert"
+                className={`mt-2 rounded border px-2 py-1.5 text-[10px] leading-snug ${
+                  accInfo.tier === 'poor'
+                    ? 'border-red-500/50 bg-red-500/15 text-red-200'
+                    : 'border-amber-500/45 bg-amber-500/12 text-amber-200'
+                }`}
+              >
+                {accInfo.warning}
+              </div>
+            )}
+
+            {shareError && (
+              <p className="mt-1.5 text-[10px] text-red-300">{shareError}</p>
+            )}
+
+            {/* Real-Time Tracking & Multi-User / Team Sharing Controls */}
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              {isTracking ? (
+                <button
+                  type="button"
+                  onClick={handleStopTracking}
+                  className="inline-flex h-[26px] flex-1 items-center justify-center gap-1 rounded border border-[#EF4444]/60 bg-[#EF4444]/20 px-2 font-mono text-[9px] font-semibold text-[#FCA5A5] hover:bg-[#EF4444]/30"
+                >
+                  <Square className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
+                  Stop Tracking
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleStartTracking}
+                  className="inline-flex h-[26px] flex-1 items-center justify-center gap-1 rounded border border-[#2563EB]/70 bg-[#2563EB]/25 px-2 font-mono text-[9px] font-semibold text-[#93C5FD] hover:bg-[#2563EB]/40"
+                >
+                  <Navigation className="h-2.5 w-2.5" aria-hidden="true" />
+                  Start Tracking
+                </button>
+              )}
+              {sharingLive ? (
+                <button
+                  type="button"
+                  onClick={handleStopSharing}
+                  className="inline-flex h-[26px] items-center justify-center gap-1 rounded border border-[#10B981]/60 bg-[#10B981]/20 px-2 font-mono text-[9px] font-semibold text-[#6EE7B7] hover:bg-[#10B981]/30"
+                >
+                  Stop Sharing
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setSharePanelOpen((v) => !v)}
+                  className="inline-flex h-[26px] items-center justify-center gap-1 rounded border border-[#10B981]/50 bg-[#0f1722] px-2 font-mono text-[9px] font-semibold text-[#6EE7B7] hover:border-[#10B981]"
+                >
+                  Share Live
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => safeFlyTo(userPin.lat, userPin.lng, userPin.source === 'gps' ? 16 : 15)}
+                className="inline-flex h-[26px] items-center justify-center gap-1 rounded border border-[#1e293b] bg-[#0f1722] px-2 font-mono text-[9px] font-semibold text-[#CBD5E1] hover:border-[#38BDF8] hover:text-white"
+              >
+                <Crosshair className="h-2.5 w-2.5" aria-hidden="true" />
+                Center
+              </button>
+            </div>
+
+            {sharePanelOpen && !sharingLive && (
+              <div className="mt-2 space-y-1.5 rounded border border-[#1D2B40] bg-[#0B1423] p-2 text-[10px]">
+                <p className="font-mono text-[9px] font-semibold text-[#6EE7B7]">
+                  BROADCAST YOUR REAL GPS TO ALL CONNECTED CLIENTS
+                </p>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setShareRole('user')}
+                    className={`rounded border px-2 py-1 font-medium ${
+                      shareRole === 'user'
+                        ? 'border-[#A855F7] bg-[#A855F7]/20 text-white'
+                        : 'border-[#1D2B40] text-slate-400'
+                    }`}
+                  >
+                    Field User
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShareRole('rescue_team')}
+                    className={`rounded border px-2 py-1 font-medium ${
+                      shareRole === 'rescue_team'
+                        ? 'border-[#10B981] bg-[#10B981]/20 text-white'
+                        : 'border-[#1D2B40] text-slate-400'
+                    }`}
+                  >
+                    Rescue Team
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={shareName}
+                  onChange={(e) => setShareName(e.target.value)}
+                  placeholder={shareRole === 'rescue_team' ? 'Team name (e.g. KGP Boat Team 1)' : 'Your name'}
+                  className="h-[26px] w-full rounded border border-[#1D2B40] bg-[#050B16] px-2 text-[10px] text-white placeholder:text-slate-500"
+                />
+                {shareRole === 'rescue_team' && (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <select
+                      value={shareTeamType}
+                      onChange={(e) => setShareTeamType(e.target.value)}
+                      className="h-[26px] rounded border border-[#1D2B40] bg-[#050B16] px-1.5 text-[10px] text-white"
+                    >
+                      <option value="Flood Rescue">Flood Rescue</option>
+                      <option value="Medical">Medical</option>
+                      <option value="Fire">Fire</option>
+                      <option value="Utility">Utility</option>
+                      <option value="Crowd Control">Crowd Control</option>
+                    </select>
+                    <input
+                      type="text"
+                      value={sharePhone}
+                      onChange={(e) => setSharePhone(e.target.value)}
+                      placeholder="Team phone"
+                      className="h-[26px] rounded border border-[#1D2B40] bg-[#050B16] px-2 text-[10px] text-white placeholder:text-slate-500"
+                    />
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={handleEnableSharing}
+                  className="h-[26px] w-full rounded bg-[#10B981] font-mono text-[9px] font-bold text-[#050B16] hover:bg-[#34D399]"
+                >
+                  Enable Live GPS Sharing
+                </button>
+              </div>
+            )}
+
             {userPinMatch && (
               <div className="mt-2 rounded border border-[#1e293b] bg-[#0f1722] px-2 py-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <p className="truncate text-[10px] font-semibold text-[#20D6A0]">
                       Nearest: {userPinMatch.unit.name}
+                      {userPinMatch.unit.isLiveGps ? ' (LIVE GPS)' : ' (Base)'}
                     </p>
                     <p className="font-mono text-[9px] tabular-nums text-[#CBD5E1]">
                       {(userPinRoute?.distanceKm ?? userPinMatch.km).toFixed(1)} km · ETA{' '}
@@ -1234,7 +1907,6 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
                 type="button"
                 onClick={() => {
                   onCreateSosAtLocation(userPin.lat, userPin.lng, userPin.label);
-                  setUserPin(null);
                 }}
                 className="mt-2 inline-flex h-[28px] w-full items-center justify-center gap-1 rounded border border-[#EF4444]/60 bg-[#EF4444]/20 font-mono text-[10px] font-semibold text-[#FCA5A5] transition-colors hover:bg-[#EF4444]/35 hover:text-white"
               >
@@ -1243,22 +1915,80 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
               </button>
             )}
           </div>
-        )}
+          );
+        })()}
 
-        {/* Landmark Quick Jump Dropdown */}
+        {/* Global Place, Country, City & Incident Search Dropdown */}
         {jumpOpen && (
-          <div className="pointer-events-auto max-h-[260px] overflow-y-auto rounded-lg border border-[#1D2B40] bg-[#050B16]/95 p-1.5 shadow-2xl backdrop-blur-md">
+          <div className="pointer-events-auto max-h-[300px] overflow-y-auto rounded-lg border border-[#1D2B40] bg-[#050B16]/95 p-1.5 shadow-2xl backdrop-blur-md">
+            {/* Worldwide OpenStreetMap Nominatim Results */}
+            {jumpQuery.trim().length >= 2 && (
+              <div className="mb-1 border-b border-[#1D2B40] pb-1.5">
+                <div className="flex items-center justify-between px-2 py-1">
+                  <span className="font-mono text-[9px] font-semibold tracking-wider text-[#38BDF8]">
+                    GLOBAL PLACES (COUNTRIES / CITIES)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setJumpOpen(false)}
+                    className="font-mono text-[9px] text-[#8292A8] hover:text-[#E8EEF7]"
+                  >
+                    Close
+                  </button>
+                </div>
+                {globalSearching && (
+                  <p className="flex items-center gap-1.5 px-2 py-1.5 text-[10px] text-[#94A3B8]">
+                    <Loader2 className="h-3 w-3 animate-spin text-[#38BDF8]" aria-hidden="true" />
+                    Searching worldwide places...
+                  </p>
+                )}
+                {!globalSearching && globalSearchError && (
+                  <p className="px-2 py-1.5 text-[10px] text-[#F7DA78]">
+                    Global place search unavailable right now.
+                  </p>
+                )}
+                {!globalSearching && !globalSearchError && globalResults.length === 0 && (
+                  <p className="px-2 py-1 text-[10px] text-[#8292A8]">
+                    No global places matched &ldquo;{jumpQuery.trim()}&rdquo;.
+                  </p>
+                )}
+                {globalResults.map((place) => (
+                  <button
+                    key={place.id}
+                    type="button"
+                    onClick={() => handleFlyToPlace(place)}
+                    className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-[11px] hover:bg-[#111D30]"
+                  >
+                    <span className="min-w-0">
+                      <span className="flex items-center gap-1.5 truncate font-medium text-[#E8EEF7]">
+                        <Globe className="h-3 w-3 shrink-0 text-[#38BDF8]" aria-hidden="true" />
+                        <span className="truncate">{place.name}</span>
+                      </span>
+                      <span className="block truncate pl-4 text-[9px] text-[#8292A8]">
+                        {place.subtitle}
+                      </span>
+                    </span>
+                    <span className="shrink-0 font-mono text-[8px] uppercase text-[#64748B]">
+                      {place.placeType}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div className="flex items-center justify-between px-2 py-1">
               <span className="font-mono text-[9px] font-semibold tracking-wider text-[#8292A8]">
-                KOLKATA LANDMARKS
+                QUICK SECTORS
               </span>
-              <button
-                type="button"
-                onClick={() => setJumpOpen(false)}
-                className="font-mono text-[9px] text-[#8292A8] hover:text-[#E8EEF7]"
-              >
-                Close
-              </button>
+              {jumpQuery.trim().length < 2 && (
+                <button
+                  type="button"
+                  onClick={() => setJumpOpen(false)}
+                  className="font-mono text-[9px] text-[#8292A8] hover:text-[#E8EEF7]"
+                >
+                  Close
+                </button>
+              )}
             </div>
             {jumpResults.landmarkMatches.map((lm) => (
               <button
@@ -1316,7 +2046,7 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
               </span>
             </div>
             <p className="mt-1 text-[10px] text-[#CBD5E1]">
-              Click directly on the Kolkata map to place vertices.
+              Click directly on the map to place vertices.
             </p>
             <input
               type="text"
@@ -1585,8 +2315,12 @@ export const DisasterMap: React.FC<DisasterMapProps> = ({
           <span className="h-2 w-2 rounded-full bg-[#C084FC]" />
           Medical Camp
         </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="h-2 w-2 rounded-full bg-[#2563EB] ring-2 ring-[#3B82F6]/40" />
+          Your GPS
+        </span>
         <span className="hidden text-[#8292A8] md:inline">
-          | {tileFallbackActive ? 'OSM Fallback' : layers.darkBasemap ? 'Dark Basemap' : 'Light Basemap'}
+          | Global · {tileFallbackActive ? 'OpenStreetMap' : layers.darkBasemap ? 'OSM Dark' : 'OSM Light'}
         </span>
       </div>
     </div>

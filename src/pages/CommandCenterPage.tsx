@@ -16,6 +16,10 @@ import {
   resolveResponderForIncident,
 } from '../ecc/geoUtils';
 import {
+  subscribeLiveLocations,
+  type PublicLiveLocation,
+} from '../services/liveLocationClient';
+import {
   DateDisplayConfig,
   loadDateDisplayConfig,
   saveDateDisplayConfig,
@@ -96,8 +100,64 @@ export const CommandCenterPage: React.FC = () => {
   const [disasterZones, setDisasterZones] = useState<EccDisasterZone[]>(() => loadDisasterZones());
   const [blockedRoads, setBlockedRoads] = useState<EccBlockedRoad[]>(() => loadBlockedRoads());
   const [responders, setResponders] = useState<EccResponderUnit[]>(() => DEMO_RESPONDERS);
+  const [liveLocations, setLiveLocations] = useState<PublicLiveLocation[]>([]);
   const [simulatingMovement, setSimulatingMovement] = useState(false);
   const [dateDisplay, setDateDisplay] = useState<DateDisplayConfig>(() => loadDateDisplayConfig());
+
+  // Subscribe to real-time live user & rescue-team GPS updates over SSE
+  useEffect(() => {
+    const unsubscribe = subscribeLiveLocations({
+      onSnapshot: (list) => setLiveLocations(list),
+      onUpdated: (loc) => {
+        setLiveLocations((prev) => {
+          const idx = prev.findIndex((p) => p.clientId === loc.clientId);
+          if (idx === -1) return [loc, ...prev];
+          const next = prev.slice();
+          next[idx] = loc;
+          return next;
+        });
+      },
+      onRemoved: (clientId) => {
+        setLiveLocations((prev) => prev.filter((p) => p.clientId !== clientId));
+      },
+    });
+    return unsubscribe;
+  }, []);
+
+  // Merge real live GPS-sharing rescue teams with static station directory
+  const combinedResponders = useMemo<EccResponderUnit[]>(() => {
+    const liveTeams: EccResponderUnit[] = liveLocations
+      .filter((loc) => loc.role === 'rescue_team')
+      .map((loc) => {
+        const mappedType: EccResponderUnit['type'] =
+          loc.teamType === 'Fire' ||
+          loc.teamType === 'Medical' ||
+          loc.teamType === 'Flood Rescue' ||
+          loc.teamType === 'Crowd Control' ||
+          loc.teamType === 'Utility'
+            ? loc.teamType
+            : 'Flood Rescue';
+        return {
+          id: loc.clientId,
+          name: loc.displayName,
+          type: mappedType,
+          status: 'Active',
+          latitude: loc.latitude,
+          longitude: loc.longitude,
+          locationName:
+            loc.address?.shortName ||
+            `${loc.latitude.toFixed(5)}, ${loc.longitude.toFixed(5)}`,
+          region: [loc.address?.city, loc.address?.district, loc.address?.state]
+            .filter(Boolean)
+            .join(', '),
+          phone: loc.phone,
+          isLiveGps: true,
+          accuracy: loc.accuracy,
+          updatedAt: loc.updatedAt,
+        };
+      });
+    return [...liveTeams, ...responders];
+  }, [liveLocations, responders]);
 
   const [activeMode, setActiveMode] = useState<ModeFilterTab>('all');
   const [replaceExisting, setReplaceExisting] = useState(false);
@@ -389,18 +449,20 @@ export const CommandCenterPage: React.FC = () => {
   };
 
   const handleDispatchResponder = (incidentId: string, responderId: string) => {
-    const unit = responders.find((r) => r.id === responderId);
+    const unit = combinedResponders.find((r) => r.id === responderId);
     const target = incidents.find((i) => i.id === incidentId);
     if (!unit || !target) return;
 
     const now = new Date().toISOString();
     const km = distanceKm(unit.latitude, unit.longitude, target.latitude, target.longitude);
-    const note = `Dispatched ${unit.name} (${km.toFixed(1)} km away). Live route active.`;
+    const note = `Dispatched ${unit.name}${unit.isLiveGps ? ' (LIVE GPS)' : ''} (${km.toFixed(1)} km away). Live route active.`;
     const nextHistory = [{ id: makeHistoryId(), time: now, actor: persona, note }, ...target.history];
 
-    setResponders((prev) =>
-      prev.map((r) => (r.id === responderId ? { ...r, status: 'En Route', assignedIncidentId: incidentId } : r))
-    );
+    if (!unit.isLiveGps) {
+      setResponders((prev) =>
+        prev.map((r) => (r.id === responderId ? { ...r, status: 'En Route', assignedIncidentId: incidentId } : r))
+      );
+    }
 
     updateEccIncident(
       incidentId,
@@ -520,7 +582,7 @@ export const CommandCenterPage: React.FC = () => {
     (lat: number, lng: number, address: string) => {
       try {
         const now = new Date().toISOString();
-        const nearest = findNearestRescueUnit(lat, lng, responders);
+        const nearest = findNearestRescueUnit(lat, lng, combinedResponders);
         const id = `SOS-${Date.now().toString().slice(-4)}`;
         const newIncident: EccIncident = {
           id,
@@ -583,7 +645,7 @@ export const CommandCenterPage: React.FC = () => {
         showToast('Could not log SOS at this pin. Please retry or use the Report SOS page.', 'error');
       }
     },
-    [addEccIncident, persona, responders, showToast]
+    [addEccIncident, persona, combinedResponders, showToast]
   );
 
   // Overlay editing handlers
@@ -753,7 +815,8 @@ export const CommandCenterPage: React.FC = () => {
           >
             <DisasterMap
               incidents={filteredIncidents}
-              responders={responders}
+              responders={combinedResponders}
+              liveLocations={liveLocations}
               disasterZones={disasterZones}
               blockedRoads={blockedRoads}
               onAddZone={handleAddZone}
@@ -783,7 +846,7 @@ export const CommandCenterPage: React.FC = () => {
           <IncidentDetails
             incident={selectedIncident}
             operators={DEMO_OPERATORS}
-            responders={responders}
+            responders={combinedResponders}
             dateDisplay={dateDisplay}
             activeRouteInfo={activeRouteInfo}
             onAssignOperator={handleAssignOperator}

@@ -21,6 +21,7 @@ import { MapTileStyle } from '../types/rescue';
 import { copyToClipboard } from '../utils/clipboard';
 import { useToast } from '../components/ToastProvider';
 import { triggerFileDownload } from '../utils/formatters';
+import { getSupabaseAuthConfigStatus } from '../lib/auth';
 
 export const SettingsPage: React.FC = () => {
   const {
@@ -50,6 +51,7 @@ export const SettingsPage: React.FC = () => {
   });
   const [syncingSupabase, setSyncingSupabase] = useState(false);
   const integrations = getIntegrationStatuses();
+  const authConfigStatus = getSupabaseAuthConfigStatus();
 
   useEffect(() => {
     let active = true;
@@ -73,6 +75,7 @@ export const SettingsPage: React.FC = () => {
   };
 
   const handleCopyContact = async () => {
+    if (!PRIMARY_RESCUE_CONTACT.phone) return;
     const ok = await copyToClipboard(PRIMARY_RESCUE_CONTACT.phone);
     if (ok) {
       setCopiedContact(true);
@@ -278,23 +281,25 @@ export const SettingsPage: React.FC = () => {
               {PRIMARY_RESCUE_CONTACT.displayPhone}
             </p>
           </div>
-          <div className="flex gap-2">
-            <a
-              href={PRIMARY_RESCUE_CONTACT.telHref}
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[#20D6A0]/45 bg-[#20D6A0]/15 px-4 text-sm font-semibold text-[#20D6A0] hover:bg-[#20D6A0]/25"
-            >
-              <Phone className="h-4 w-4" aria-hidden="true" />
-              Call
-            </a>
-            <button
-              type="button"
-              onClick={handleCopyContact}
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[#1D2B40] bg-[#0B1423] px-4 text-sm font-medium text-[#E8EEF7] hover:bg-[#111D30]"
-            >
-              {copiedContact ? <Check className="h-4 w-4 text-[#20D6A0]" /> : <Copy className="h-4 w-4" />}
-              {copiedContact ? 'Copied' : 'Copy Number'}
-            </button>
-          </div>
+          {PRIMARY_RESCUE_CONTACT.telHref && (
+            <div className="flex gap-2">
+              <a
+                href={PRIMARY_RESCUE_CONTACT.telHref}
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[#20D6A0]/45 bg-[#20D6A0]/15 px-4 text-sm font-semibold text-[#20D6A0] hover:bg-[#20D6A0]/25"
+              >
+                <Phone className="h-4 w-4" aria-hidden="true" />
+                Call
+              </a>
+              <button
+                type="button"
+                onClick={handleCopyContact}
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[#1D2B40] bg-[#0B1423] px-4 text-sm font-medium text-[#E8EEF7] hover:bg-[#111D30]"
+              >
+                {copiedContact ? <Check className="h-4 w-4 text-[#20D6A0]" /> : <Copy className="h-4 w-4" />}
+                {copiedContact ? 'Copied' : 'Copy Number'}
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -310,12 +315,19 @@ export const SettingsPage: React.FC = () => {
             </div>
             <p className="mt-1 text-sm text-[#8292A8]">
               Running zero-config in{' '}
-              <code className="font-mono text-xs text-[#CBD5E1]">VITE_AUTH_MODE=opensource</code>{' '}
+              <code className="font-mono text-xs text-[#CBD5E1]">
+                {authConfigStatus.configured ? 'Supabase Auth' : 'Demo / Local'}
+              </code>{' '}
               mode. Optionally connect a free Supabase project using{' '}
               <code className="font-mono text-xs text-[#CBD5E1]">VITE_SUPABASE_URL</code> and{' '}
               <code className="font-mono text-xs text-[#CBD5E1]">VITE_SUPABASE_ANON_KEY</code> in{' '}
               <code className="font-mono text-xs text-[#CBD5E1]">.env</code>.
             </p>
+            {authConfigStatus.configNote && (
+              <p className="mt-1.5 text-xs text-[#94A3B8]">
+                Note: {authConfigStatus.configNote} Demo / Local Mode remains active.
+              </p>
+            )}
           </div>
           <span
             className={`shrink-0 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-semibold ${

@@ -77,6 +77,9 @@ export interface EccResponderUnit {
   region?: string;
   phone?: string;
   assignedIncidentId?: string;
+  isLiveGps?: boolean;
+  accuracy?: number;
+  updatedAt?: string;
 }
 
 export interface EccDisasterZone {

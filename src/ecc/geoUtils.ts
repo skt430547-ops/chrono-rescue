@@ -59,6 +59,7 @@ export function sanitizePhoneHref(raw: string | undefined): string {
 /** Display phone neatly with +91 prefix for 10-digit Indian numbers. */
 export function formatDisplayPhoneNumber(raw: string | undefined): string {
   const trimmed = (raw ?? PRIMARY_RESCUE_CONTACT.displayPhone).trim();
+  if (!trimmed || trimmed.toLowerCase() === 'not set') return 'Not set';
   const digitsOnly = trimmed.replace(/\D/g, '');
   if (digitsOnly.length === 10 && !trimmed.startsWith('+')) {
     return `+91 ${digitsOnly}`;
@@ -122,72 +123,282 @@ export function resolveResponderForIncident(
   return findNearestRescueUnit(incident.latitude, incident.longitude, responders);
 }
 
+export interface ReverseGeocodeResult {
+  displayName: string;
+  shortName: string;
+  ok: boolean;
+  road: string;
+  locality: string;
+  city: string;
+  district: string;
+  state: string;
+  country: string;
+  postcode?: string;
+  sourceLat: number;
+  sourceLng: number;
+}
+
+function formatFallbackGeocode(lat: number, lng: number): ReverseGeocodeResult {
+  const fallback = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+  return {
+    displayName: fallback,
+    shortName: fallback,
+    ok: false,
+    road: '',
+    locality: '',
+    city: '',
+    district: '',
+    state: '',
+    country: '',
+    sourceLat: lat,
+    sourceLng: lng,
+  };
+}
+
 /**
- * Reverse-geocode any lat/lng worldwide via Nominatim (OpenStreetMap).
- * Falls back cleanly to formatted coordinates on error or timeout.
+ * Reverse-geocode any lat/lng worldwide via our Express proxy (/api/geocode/reverse)
+ * at zoom=18 & addressdetails=1, with a safe direct Nominatim fallback.
+ * Returns structured road, locality, city, district, state, and country bound to exact source coordinates.
  */
 export async function reverseGeocodeNominatim(
   lat: number,
-  lng: number
-): Promise<{ displayName: string; shortName: string; ok: boolean }> {
-  const fallback = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+  lng: number,
+  signal?: AbortSignal
+): Promise<ReverseGeocodeResult> {
   if (!isValidLatLng(lat, lng)) {
-    return { displayName: fallback, shortName: fallback, ok: false };
+    return formatFallbackGeocode(0, 0);
   }
 
+  const safeLat = Number(lat.toFixed(6));
+  const safeLng = Number(lng.toFixed(6));
+  const fallback = formatFallbackGeocode(safeLat, safeLng);
+
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 7000);
+  const timeout = window.setTimeout(() => controller.abort(), 8500);
+  const forwardAbort = () => controller.abort();
+  signal?.addEventListener('abort', forwardAbort);
+
+  const parseRawAddress = (
+    displayRaw: string | undefined,
+    addr: Record<string, string | undefined> | undefined
+  ): ReverseGeocodeResult => {
+    const a = addr ?? {};
+    const road = (a.road || a.pedestrian || a.footway || a.path || '').trim();
+    const locality = (
+      a.neighbourhood ||
+      a.suburb ||
+      a.quarter ||
+      a.hamlet ||
+      a.residential ||
+      a.amenity ||
+      a.building ||
+      ''
+    ).trim();
+    const city = (
+      a.city ||
+      a.town ||
+      a.village ||
+      a.municipality ||
+      a.city_district ||
+      ''
+    ).trim();
+    const district = (a.state_district || a.county || a.district || '').trim();
+    const state = (a.state || a.region || '').trim();
+    const country = (a.country || '').trim();
+    const postcode = (a.postcode || '').trim() || undefined;
+
+    const parts = Array.from(
+      new Set(
+        [
+          road || locality,
+          locality && road && locality !== road ? locality : '',
+          city || district,
+          state,
+        ].filter((p): p is string => Boolean(p && p.trim()))
+      )
+    );
+
+    const displayName = (displayRaw || parts.join(', ')).trim() || fallback.displayName;
+    const shortName =
+      parts.length > 0
+        ? parts.slice(0, 3).join(', ')
+        : displayRaw
+        ? displayRaw.split(',').slice(0, 3).join(',').trim()
+        : fallback.shortName;
+
+    return {
+      displayName,
+      shortName,
+      ok: true,
+      road,
+      locality,
+      city,
+      district,
+      state,
+      country,
+      postcode,
+      sourceLat: safeLat,
+      sourceLng: safeLng,
+    };
+  };
 
   try {
+    // 1. Prefer backend proxy (sends compliant User-Agent, zoom=18, caches duplicate fixes)
+    try {
+      const proxyRes = await fetch(
+        `/api/geocode/reverse?lat=${encodeURIComponent(String(safeLat))}&lon=${encodeURIComponent(
+          String(safeLng)
+        )}`,
+        { signal: controller.signal, headers: { Accept: 'application/json' } }
+      );
+      if (proxyRes.ok) {
+        const proxyJson = (await proxyRes.json()) as {
+          ok?: boolean;
+          address?: Partial<ReverseGeocodeResult>;
+        };
+        if (proxyJson.ok && proxyJson.address) {
+          const a = proxyJson.address;
+          return {
+            displayName: a.displayName || fallback.displayName,
+            shortName: a.shortName || fallback.shortName,
+            ok: true,
+            road: a.road || '',
+            locality: a.locality || '',
+            city: a.city || '',
+            district: a.district || '',
+            state: a.state || '',
+            country: a.country || '',
+            postcode: a.postcode,
+            sourceLat: safeLat,
+            sourceLng: safeLng,
+          };
+        }
+      }
+    } catch {
+      if (controller.signal.aborted) return fallback;
+    }
+
+    // 2. Direct Nominatim fallback with zoom=18 & addressdetails=1
     const base = OPTIONAL_INTEGRATIONS.geocoding.url || 'https://nominatim.openstreetmap.org/reverse';
     const sep = base.includes('?') ? '&' : '?';
-    const url = `${base}${sep}format=json&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(
-      lng
+    const url = `${base}${sep}format=jsonv2&lat=${encodeURIComponent(
+      String(safeLat)
+    )}&lon=${encodeURIComponent(String(safeLng))}&zoom=18&addressdetails=1`;
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return fallback;
+    const data = (await res.json()) as {
+      display_name?: string;
+      address?: Record<string, string | undefined>;
+    };
+
+    return parseRawAddress(data.display_name, data.address);
+  } catch {
+    return fallback;
+  } finally {
+    window.clearTimeout(timeout);
+    signal?.removeEventListener('abort', forwardAbort);
+  }
+}
+
+export interface PlaceSearchResult {
+  id: string;
+  name: string;
+  subtitle: string;
+  displayName: string;
+  lat: number;
+  lng: number;
+  boundingBox?: [number, number, number, number]; // [south, north, west, east]
+  placeType: string;
+}
+
+/**
+ * Forward-geocode countries, cities, villages, roads, and landmarks worldwide via Nominatim.
+ */
+export async function searchPlacesNominatim(
+  query: string,
+  signal?: AbortSignal
+): Promise<{ results: PlaceSearchResult[]; ok: boolean }> {
+  const trimmed = query.trim();
+  if (trimmed.length < 2) return { results: [], ok: true };
+
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 7500);
+  const forwardAbort = () => controller.abort();
+  signal?.addEventListener('abort', forwardAbort);
+
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=6&q=${encodeURIComponent(
+      trimmed
     )}`;
     const res = await fetch(url, {
       signal: controller.signal,
       headers: { Accept: 'application/json' },
     });
-    if (!res.ok) {
-      return { displayName: fallback, shortName: fallback, ok: false };
-    }
-    const data = (await res.json()) as {
+    if (!res.ok) return { results: [], ok: false };
+
+    const raw = (await res.json()) as Array<{
+      place_id?: number | string;
+      lat?: string;
+      lon?: string;
       display_name?: string;
+      name?: string;
+      type?: string;
+      class?: string;
+      boundingbox?: [string, string, string, string];
       address?: {
-        road?: string;
-        neighbourhood?: string;
-        suburb?: string;
+        country?: string;
+        state?: string;
         city?: string;
         town?: string;
         village?: string;
-        state_district?: string;
-        state?: string;
       };
-    };
+    }>;
 
-    const addr = data.address;
-    const parts = [
-      addr?.road || addr?.neighbourhood || addr?.suburb,
-      addr?.city || addr?.town || addr?.village || addr?.state_district,
-      addr?.state,
-    ].filter((p): p is string => Boolean(p && p.trim()));
+    const results: PlaceSearchResult[] = [];
+    for (const item of raw) {
+      const lat = Number(item.lat);
+      const lng = Number(item.lon);
+      if (!isValidLatLng(lat, lng)) continue;
+      const displayName = item.display_name || `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+      const parts = displayName.split(',').map((p) => p.trim()).filter(Boolean);
+      const primary = (item.name && item.name.trim()) || parts[0] || displayName;
+      const subtitle =
+        parts.slice(1, 4).join(', ') ||
+        item.address?.country ||
+        item.address?.state ||
+        'Global';
+      const bb = item.boundingbox;
+      const boundingBox =
+        Array.isArray(bb) && bb.length === 4 && bb.every((v) => Number.isFinite(Number(v)))
+          ? ([Number(bb[0]), Number(bb[1]), Number(bb[2]), Number(bb[3])] as [
+              number,
+              number,
+              number,
+              number,
+            ])
+          : undefined;
 
-    const shortName =
-      parts.length > 0
-        ? parts.slice(0, 2).join(', ')
-        : data.display_name
-        ? data.display_name.split(',').slice(0, 2).join(',').trim()
-        : fallback;
+      results.push({
+        id: String(item.place_id ?? `${lat},${lng}`),
+        name: primary,
+        subtitle,
+        displayName,
+        lat,
+        lng,
+        boundingBox,
+        placeType: item.type || item.class || 'place',
+      });
+    }
 
-    return {
-      displayName: data.display_name || shortName,
-      shortName,
-      ok: true,
-    };
+    return { results, ok: true };
   } catch {
-    return { displayName: fallback, shortName: fallback, ok: false };
+    return { results: [], ok: false };
   } finally {
     window.clearTimeout(timeout);
+    signal?.removeEventListener('abort', forwardAbort);
   }
 }
 

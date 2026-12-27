@@ -9,7 +9,13 @@ import {
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { LoginModal } from './LoginModal';
-import { AuthSession } from '../lib/auth';
+import {
+  AUTH_CHANGED_EVENT,
+  AuthSession,
+  loadAuthSession,
+  restoreDemoSessionFromServer,
+  signOutAuth,
+} from '../lib/auth';
 import { PRIMARY_RESCUE_CONTACT } from '../config/env';
 import { useRescueStore } from '../hooks/useRescueStore';
 
@@ -65,7 +71,8 @@ function SystemStatusCard({
   totalIncidents,
   onOpenCommandCenter,
 }: SystemStatusCardProps) {
-  const leadPhoneDisplay = formatLeadPhone(PRIMARY_RESCUE_CONTACT.displayPhone || '6294498758');
+  const hasLeadPhone = Boolean(PRIMARY_RESCUE_CONTACT.phone);
+  const leadPhoneDisplay = hasLeadPhone ? formatLeadPhone(PRIMARY_RESCUE_CONTACT.displayPhone) : 'Not set';
 
   return (
     <div className="w-full max-w-[390px] rounded-[24px] border border-white/[0.12] bg-[rgba(17,16,15,0.35)] p-6 backdrop-blur-[20px]">
@@ -120,13 +127,15 @@ function SystemStatusCard({
               {leadPhoneDisplay}
             </span>
           </p>
-          <a
-            href={PRIMARY_RESCUE_CONTACT.telHref}
-            aria-label={`Call ${PRIMARY_RESCUE_CONTACT.name}`}
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#20D6A0]/40 bg-[#20D6A0]/15 text-[#20D6A0] transition-colors hover:bg-[#20D6A0]/25"
-          >
-            <Phone className="h-3.5 w-3.5" aria-hidden="true" />
-          </a>
+          {hasLeadPhone && PRIMARY_RESCUE_CONTACT.telHref && (
+            <a
+              href={PRIMARY_RESCUE_CONTACT.telHref}
+              aria-label={`Call ${PRIMARY_RESCUE_CONTACT.name}`}
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#20D6A0]/40 bg-[#20D6A0]/15 text-[#20D6A0] transition-colors hover:bg-[#20D6A0]/25"
+            >
+              <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+            </a>
+          )}
         </div>
       </div>
 
@@ -154,6 +163,24 @@ export default function Hero({ onOpenCommandCenter }: HeroProps) {
   const navigate = useNavigate();
   const { eccIncidents } = useRescueStore();
   const [loginOpen, setLoginOpen] = useState(false);
+  const [session, setSession] = useState<AuthSession | null>(() => loadAuthSession());
+
+  useEffect(() => {
+    let active = true;
+    const syncLocal = () => {
+      if (active) setSession(loadAuthSession());
+    };
+    window.addEventListener(AUTH_CHANGED_EVENT, syncLocal);
+    if (!loadAuthSession()) {
+      void restoreDemoSessionFromServer().then((restored) => {
+        if (active && restored) setSession(restored);
+      });
+    }
+    return () => {
+      active = false;
+      window.removeEventListener(AUTH_CHANGED_EVENT, syncLocal);
+    };
+  }, []);
 
   // Strictly read-only summary derived from existing incident state (zero mutation)
   const summary = useMemo(() => {
@@ -180,9 +207,16 @@ export default function Hero({ onOpenCommandCenter }: HeroProps) {
     }
   };
 
-  const handleLoginSuccess = (_session: AuthSession) => {
+  const handleLoginSuccess = (nextSession: AuthSession) => {
+    setSession(nextSession);
     setLoginOpen(false);
     handleOpenEcc();
+  };
+
+  const handleSignOut = () => {
+    void signOutAuth().then(() => {
+      setSession(null);
+    });
   };
 
   return (
@@ -199,8 +233,10 @@ export default function Hero({ onOpenCommandCenter }: HeroProps) {
 
       {/* Top Navigation in normal document flow so it NEVER overlaps the hero headline */}
       <Nav
+        session={session}
         onOpenCommandCenter={handleOpenEcc}
         onOpenLogin={() => setLoginOpen(true)}
+        onSignOut={handleSignOut}
       />
 
       {/* Main Content Container */}
@@ -268,11 +304,13 @@ export default function Hero({ onOpenCommandCenter }: HeroProps) {
 }
 
 interface NavProps {
+  session: AuthSession | null;
   onOpenCommandCenter: () => void;
   onOpenLogin: () => void;
+  onSignOut: () => void;
 }
 
-function Nav({ onOpenCommandCenter, onOpenLogin }: NavProps) {
+function Nav({ session, onOpenCommandCenter, onOpenLogin, onSignOut }: NavProps) {
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -355,13 +393,24 @@ function Nav({ onOpenCommandCenter, onOpenLogin }: NavProps) {
             className="hidden lg:block"
           >
             <div className="flex items-center gap-[5px] rounded-full border border-white/15 bg-white/[0.08] p-[3px] backdrop-blur-[17px]">
-              <button
-                type="button"
-                onClick={handleLoginClick}
-                className="inline-flex h-[38px] items-center justify-center rounded-full px-4 text-[14px] font-normal text-white/90 transition-colors hover:bg-white/10 hover:text-white"
-              >
-                Login
-              </button>
+              {session ? (
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  title={`Signed in as ${session.name} (${session.mode === 'supabase' ? 'Supabase' : 'Demo'}) — click to sign out`}
+                  className="inline-flex h-[38px] items-center justify-center rounded-full px-4 text-[13px] font-normal text-white/90 transition-colors hover:bg-white/10 hover:text-white"
+                >
+                  Sign Out
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleLoginClick}
+                  className="inline-flex h-[38px] items-center justify-center rounded-full px-4 text-[14px] font-normal text-white/90 transition-colors hover:bg-white/10 hover:text-white"
+                >
+                  Login
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onOpenCommandCenter}
@@ -426,13 +475,26 @@ function Nav({ onOpenCommandCenter, onOpenLogin }: NavProps) {
         </nav>
 
         <div className="flex flex-col gap-3">
-          <button
-            type="button"
-            onClick={handleLoginClick}
-            className="inline-flex h-[48px] w-full items-center justify-center rounded-full border border-white/25 bg-white/5 text-[15px] font-normal text-white"
-          >
-            Responder Login
-          </button>
+          {session ? (
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                onSignOut();
+              }}
+              className="inline-flex h-[48px] w-full items-center justify-center rounded-full border border-white/25 bg-white/5 text-[15px] font-normal text-white"
+            >
+              Sign Out ({session.name.split(' ')[0]})
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleLoginClick}
+              className="inline-flex h-[48px] w-full items-center justify-center rounded-full border border-white/25 bg-white/5 text-[15px] font-normal text-white"
+            >
+              Responder Login
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {

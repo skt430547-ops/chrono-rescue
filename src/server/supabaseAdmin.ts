@@ -47,7 +47,13 @@ function isValidSupabaseUrl(url: string): boolean {
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
     const host = parsed.hostname.toLowerCase();
     // Reject Supabase docs/marketing URLs pasted by mistake instead of <ref>.supabase.co
-    if (host === 'supabase.com' || host === 'www.supabase.com' || host === 'supabase.io') {
+    if (
+      host === 'supabase.co' ||
+      host === 'www.supabase.co' ||
+      host === 'supabase.com' ||
+      host === 'www.supabase.com' ||
+      host === 'supabase.io'
+    ) {
       return false;
     }
     if (parsed.pathname.toLowerCase().includes('/docs')) {

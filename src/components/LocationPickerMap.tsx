@@ -10,7 +10,7 @@ interface LocationPickerMapProps {
   onSelect: (lat: number, lng: number) => void;
 }
 
-const DEFAULT_CENTER: [number, number] = MAP_CONFIG.kolkataCenter;
+const DEFAULT_CENTER: [number, number] = MAP_CONFIG.worldCenter;
 
 function createPinIcon(): L.DivIcon {
   return L.divIcon({
@@ -41,7 +41,10 @@ export const LocationPickerMap: React.FC<LocationPickerMapProps> = ({
 
     const map = L.map(containerRef.current, {
       center: DEFAULT_CENTER,
-      zoom: MAP_CONFIG.defaultZoom,
+      zoom: MAP_CONFIG.worldZoom,
+      minZoom: 2,
+      maxZoom: 19,
+      worldCopyJump: true,
       zoomControl: false,
     });
 

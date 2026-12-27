@@ -53,6 +53,76 @@ export interface GeminiTriageOutput {
 
 const VALID_SEVERITIES = new Set(['critical', 'high', 'medium', 'normal']);
 
+export interface ClassifiedGeminiError {
+  status: number;
+  code: string;
+  message: string;
+}
+
+export function classifyGeminiError(err: unknown): ClassifiedGeminiError {
+  const rawMessage = err instanceof Error ? err.message : String(err ?? 'Unknown error');
+  const rawUpper = rawMessage.toUpperCase();
+  const statusHint =
+    err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+      ? (err as { status: number }).status
+      : undefined;
+
+  if (rawMessage === 'GEMINI_NOT_CONFIGURED') {
+    return {
+      status: 503,
+      code: 'GEMINI_NOT_CONFIGURED',
+      message: 'GEMINI_API_KEY is not configured on the server.',
+    };
+  }
+  if (rawMessage === 'EMPTY_MODEL_RESPONSE') {
+    return {
+      status: 502,
+      code: 'EMPTY_MODEL_RESPONSE',
+      message: 'Gemini returned an empty response. Please retry the triage request.',
+    };
+  }
+  if (statusHint === 400 || rawUpper.includes('API_KEY_INVALID') || rawUpper.includes('API KEY NOT VALID')) {
+    return {
+      status: 400,
+      code: 'API_KEY_INVALID',
+      message: 'Gemini API key is invalid or rejected. Please verify GEMINI_API_KEY in Settings > Secrets.',
+    };
+  }
+  if (statusHint === 403 || rawUpper.includes('PERMISSION_DENIED')) {
+    return {
+      status: 403,
+      code: 'PERMISSION_DENIED',
+      message: 'Gemini API access was denied. Please check your GEMINI_API_KEY permissions in Settings > Secrets.',
+    };
+  }
+  if (statusHint === 404 || rawUpper.includes('NOT_FOUND')) {
+    return {
+      status: 404,
+      code: 'NOT_FOUND',
+      message: `Configured model "${GEMINI_TRIAGE_MODEL}" was not found by the Gemini API.`,
+    };
+  }
+  if (statusHint === 429 || rawUpper.includes('RESOURCE_EXHAUSTED') || rawUpper.includes('QUOTA')) {
+    return {
+      status: 429,
+      code: 'RESOURCE_EXHAUSTED',
+      message: 'Gemini API quota or rate limit was exceeded. Wait briefly or verify billing in Settings > Secrets.',
+    };
+  }
+  if (err instanceof SyntaxError) {
+    return {
+      status: 502,
+      code: 'INVALID_MODEL_JSON',
+      message: 'Gemini returned invalid JSON for triage assessment. Please retry.',
+    };
+  }
+  return {
+    status: 502,
+    code: 'UPSTREAM_ERROR',
+    message: 'Gemini triage request failed due to an upstream API error. Please retry shortly.',
+  };
+}
+
 export async function runServerGeminiTriage(
   payload: TriageInputPayload
 ): Promise<GeminiTriageOutput> {
@@ -84,7 +154,7 @@ export async function runServerGeminiTriage(
     input: prompt,
     store: false,
     generation_config: {
-      thinking_level: 'low',
+      thinking_level: 'minimal',
     },
     response_format: {
       type: 'text',

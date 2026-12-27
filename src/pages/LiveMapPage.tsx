@@ -590,7 +590,7 @@ export const LiveMapPage: React.FC = () => {
       longitude: Number((preset.longitude - jitter).toFixed(4)),
       status: 'reported',
       reporterName: 'Demo Citizen Report',
-      reporterContact: '(415) 555-0199',
+      reporterContact: '',
     });
     setSimIndex((i) => i + 1);
     setSelectedId(created.id);

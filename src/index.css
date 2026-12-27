@@ -328,7 +328,7 @@
 }
 
 .ecc-map-canvas.ecc-map-dark .leaflet-tile-pane {
-  filter: grayscale(1) brightness(0.72) contrast(1.28);
+  filter: invert(1) grayscale(1) brightness(0.72) contrast(1.24);
 }
 
 /* Keep OSM fallback tiles pitch-black & monochrome instead of light street tiles */
